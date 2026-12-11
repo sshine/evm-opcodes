@@ -1,3 +1,6 @@
+use crate::immediate::{
+    decode_pair, decode_single, encode_pair, encode_single, valid_pair, valid_single,
+};
 use crate::push::push_bytes;
 use crate::spec::opcode_spec;
 use crate::{Opcode, Ord5, Ord16, PlainOpcode, U256, jump, jumpdest, jumpi};
@@ -20,6 +23,21 @@ pub fn is_log(b: u8) -> bool {
 /// Determine if a byte represents a `PUSH` opcode.
 pub fn is_push(b: u8, bs: &[u8]) -> bool {
     read_push(b, bs).is_some()
+}
+
+/// Determine if a byte represents a `DUPN` opcode (0xe6).
+pub fn is_dupn(b: u8, bs: &[u8]) -> bool {
+    read_dupn(b, bs).is_some()
+}
+
+/// Determine if a byte represents a `SWAPN` opcode (0xe7).
+pub fn is_swapn(b: u8, bs: &[u8]) -> bool {
+    read_swapn(b, bs).is_some()
+}
+
+/// Determine if a byte represents an `EXCHANGE` opcode (0xe8).
+pub fn is_exchange(b: u8, bs: &[u8]) -> bool {
+    read_exchange(b, bs).is_some()
 }
 
 /// Read a `DUP` opcode (`DUP1` - `DUP16`) safely.
@@ -63,6 +81,42 @@ pub fn read_push(b: u8, bs: &[u8]) -> Option<PlainOpcode> {
     Some(Opcode::Push(word256(&bs[..take])))
 }
 
+/// Read a `DUPN` opcode (0xe6) safely, reading its 1-byte immediate operand
+/// from `bs`. An absent immediate is 0, matching the EVM rule that code reads
+/// as 0 beyond its end. Immediates in the range 0x5b - 0x7f are invalid
+/// instructions and do not decode
+/// (<https://eips.ethereum.org/EIPS/eip-8024>).
+pub fn read_dupn(b: u8, bs: &[u8]) -> Option<PlainOpcode> {
+    if b != 0xe6 {
+        return None;
+    }
+    let x = *bs.first().unwrap_or(&0);
+    valid_single(x).then(|| Opcode::Dupn(decode_single(x)))
+}
+
+/// Read a `SWAPN` opcode (0xe7) safely, reading its 1-byte immediate
+/// operand from `bs`; see [`read_dupn`].
+pub fn read_swapn(b: u8, bs: &[u8]) -> Option<PlainOpcode> {
+    if b != 0xe7 {
+        return None;
+    }
+    let x = *bs.first().unwrap_or(&0);
+    valid_single(x).then(|| Opcode::Swapn(decode_single(x)))
+}
+
+/// Read an `EXCHANGE` opcode (0xe8) safely, reading its 1-byte immediate
+/// operand from `bs`; see [`read_dupn`].
+pub fn read_exchange(b: u8, bs: &[u8]) -> Option<PlainOpcode> {
+    if b != 0xe8 {
+        return None;
+    }
+    let x = *bs.first().unwrap_or(&0);
+    valid_pair(x).then(|| {
+        let (n, m) = decode_pair(x);
+        Opcode::Exchange(n, m)
+    })
+}
+
 /// Parse an [`Opcode`] from a byte. For `PUSH` instructions, the pushed
 /// constant is read from the subsequent bytes `bs`.
 pub fn read_op(word: u8, bs: &[u8]) -> Option<PlainOpcode> {
@@ -70,6 +124,9 @@ pub fn read_op(word: u8, bs: &[u8]) -> Option<PlainOpcode> {
         .or_else(|| read_swap(word))
         .or_else(|| read_log(word))
         .or_else(|| read_push(word, bs))
+        .or_else(|| read_dupn(word, bs))
+        .or_else(|| read_swapn(word, bs))
+        .or_else(|| read_exchange(word, bs))
     {
         return Some(op);
     }
@@ -140,6 +197,7 @@ pub fn read_op(word: u8, bs: &[u8]) -> Option<PlainOpcode> {
         0x48 => Basefee,
         0x49 => Blobhash,
         0x4a => Blobbasefee,
+        0x4b => Slotnum,
 
         // 50s: Stack, Memory, Storage and Flow Operations
         0x50 => Pop,
@@ -182,14 +240,16 @@ fn word256(bs: &[u8]) -> U256 {
     U256::from_be_slice(bs)
 }
 
-/// Calculate the size in bytes of an encoded opcode. The only opcode that uses
-/// more than one byte is `PUSH`.
+/// Calculate the size in bytes of an encoded opcode. The opcodes that use
+/// more than one byte are `PUSH`, `DUPN`, `SWAPN` and `EXCHANGE`, which each
+/// carry a 1-byte immediate operand.
 pub fn opcode_size(opcode: &PlainOpcode) -> u64 {
     match opcode {
         Opcode::Push(n) => {
             let (_, push_const) = push_bytes(*n);
             1 + push_const.len() as u64
         }
+        Opcode::Dupn(_) | Opcode::Swapn(_) | Opcode::Exchange(..) => 2,
         _ => 1,
     }
 }
@@ -205,6 +265,9 @@ pub fn to_bytes(opcode: &PlainOpcode) -> Vec<u8> {
             bytes.append(&mut push_const);
             bytes
         }
+        Opcode::Dupn(n) => vec![0xe6, encode_single(*n)],
+        Opcode::Swapn(n) => vec![0xe7, encode_single(*n)],
+        Opcode::Exchange(n, m) => vec![0xe8, encode_pair(*n, *m)],
         _ => vec![opcode_spec(opcode).encoding],
     }
 }

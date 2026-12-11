@@ -226,6 +226,7 @@ spec_Show_for_Opcode =
     it "shows BASEFEE" $ show' BASEFEE `shouldBe` "BASEFEE"
     it "shows BLOBHASH" $ show' BLOBHASH `shouldBe` "BLOBHASH"
     it "shows BLOBBASEFEE" $ show' BLOBBASEFEE `shouldBe` "BLOBBASEFEE"
+    it "shows SLOTNUM" $ show' SLOTNUM `shouldBe` "SLOTNUM"
 
     -- 50s: Stack, Memory, Storage and Flow Operations
     it "shows POP" $ show' POP `shouldBe` "POP"
@@ -266,6 +267,11 @@ spec_Show_for_Opcode =
       let i = fromEnum nth
       it ("shows DUP" <> show i) $ show' (LOG nth) `shouldBe` ("LOG" <> show i)
 
+    -- e0s: Extended Stack Operations
+    it "shows DUPN 17" $ show' (DUPN 17) `shouldBe` "DUPN 17"
+    it "shows SWAPN 108" $ show' (SWAPN 108) `shouldBe` "SWAPN 108"
+    it "shows EXCHANGE 2 3" $ show' (EXCHANGE 2 3) `shouldBe` "EXCHANGE 2 3"
+
     -- f0s: System Operations
     it "shows CREATE" $ show' CREATE `shouldBe` "CREATE"
     it "shows CALL" $ show' CALL `shouldBe` "CALL"
@@ -286,3 +292,77 @@ shouldMissErr x y = x `shouldBe` Left (TranslateError y [])
 
 shouldDupErr :: (Show b, Eq b) => Either TranslateError b -> [Label] -> Expectation
 shouldDupErr x y = x `shouldBe` Left (TranslateError [] y)
+
+-- Assembly and disassembly test vectors for the extended stack operations
+-- of EIP-8024, from its "Test Cases" section.
+spec_EVM_Opcode_e0s :: Spec
+spec_EVM_Opcode_e0s =
+  describe "EIP-8024 assembly and disassembly" $ do
+    it "assembles e680 as DUPN 17" $
+      toHex [DUPN 17] `shouldBe` ("e680" :: String)
+    it "assembles e7db as SWAPN 108" $
+      toHex [SWAPN 108] `shouldBe` ("e7db" :: String)
+    it "assembles e6805b as DUPN 17, JUMPDEST" $
+      toHex [DUPN 17, jumpdest] `shouldBe` ("e6805b" :: String)
+    it "assembles e89d as EXCHANGE 2 3" $
+      toHex [EXCHANGE 2 3] `shouldBe` ("e89d" :: String)
+    it "assembles e82f as EXCHANGE 1 19" $
+      toHex [EXCHANGE 1 19] `shouldBe` ("e82f" :: String)
+    it "assembles e850 as EXCHANGE 14 16" $
+      toHex [EXCHANGE 14 16] `shouldBe` ("e850" :: String)
+    it "assembles e851 as EXCHANGE 14 15" $
+      toHex [EXCHANGE 14 15] `shouldBe` ("e851" :: String)
+
+    it "DUPN, SWAPN and EXCHANGE have opcodeSize 2" $ do
+      opcodeSize (DUPN 17) `shouldBe` (2 :: Int)
+      opcodeSize (SWAPN 108) `shouldBe` (2 :: Int)
+      opcodeSize (EXCHANGE 2 3) `shouldBe` (2 :: Int)
+
+    -- Immediates in the disallowed ranges are invalid instructions, so
+    -- disassemblers decode them as INVALID and do not consume the next
+    -- byte.
+    it "disassembles e75b as INVALID_SWAPN, JUMPDEST" $ do
+      readOp 0xe7 (BS.pack [0x5b]) `shouldBe` Nothing
+      readOp 0x5b BS.empty `shouldBe` Just jumpdest
+    it "disassembles e65f as INVALID_DUPN, PUSH0" $
+      readOp 0xe6 (BS.pack [0x5f]) `shouldBe` Nothing
+    it "disassembles e6605b as INVALID_DUPN, PUSH1 0x5b" $ do
+      readOp 0xe6 (BS.pack [0x60]) `shouldBe` Nothing
+      readOp 0x60 (BS.pack [0x5b]) `shouldBe` Just (PUSH 0x5b)
+    it "disassembles e852 as INVALID_EXCHANGE, MSTORE" $
+      readOp 0xe8 (BS.pack [0x52]) `shouldBe` Nothing
+
+    -- An absent immediate reads as 0, matching the EVM's rule that code
+    -- beyond its end reads as 0.
+    it "decodes an absent immediate as 0" $
+      readOp 0xe6 BS.empty `shouldBe` Just (DUPN 145)
+
+-- Cross-language parity: this program's hex is produced by the Rust
+-- evm_opcodes to_hex on the identical opcode list.
+spec_toHex_parity_with_rust :: Spec
+spec_toHex_parity_with_rust =
+  describe "toHex parity with Rust" $
+    it "produces the same hex for the parity program" $
+      toHex parityProgram
+        `shouldBe` ("5f60ff61010062010203809fa01e56575b5e6000004be680e7dbe89d" :: String)
+ where
+  parityProgram =
+    [ PUSH0
+    , PUSH 255
+    , PUSH 256
+    , PUSH 66051
+    , DUP1
+    , SWAP16
+    , LOG0
+    , CLZ
+    , jump
+    , jumpi
+    , jumpdest
+    , MCOPY
+    , PUSH 0
+    , STOP
+    , SLOTNUM
+    , DUPN 17
+    , SWAPN 108
+    , EXCHANGE 2 3
+    ]

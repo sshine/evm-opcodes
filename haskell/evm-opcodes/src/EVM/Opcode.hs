@@ -47,11 +47,25 @@ module EVM.Opcode
   , isSWAP
   , isLOG
   , isPUSH
+  , isDUPN
+  , isSWAPN
+  , isEXCHANGE
   , readDUP
   , readSWAP
   , readLOG
   , readPUSH
+  , readDUPN
+  , readSWAPN
+  , readEXCHANGE
   , readOp
+
+    -- ** EIP-8024 immediate operands
+  , encodeSingle
+  , decodeSingle
+  , encodePair
+  , decodePair
+  , validSingle
+  , validPair
 
     -- ** Pattern synonyms
   , pattern DUP1
@@ -140,6 +154,18 @@ isLOG = isJust . readLOG
 isPUSH :: Word8 -> ByteString -> Bool
 isPUSH b bs = isJust (readPUSH b bs)
 
+-- | Determine if a byte represents a 'DUPN' opcode (0xe6).
+isDUPN :: Word8 -> ByteString -> Bool
+isDUPN b bs = isJust (readDUPN b bs)
+
+-- | Determine if a byte represents a 'SWAPN' opcode (0xe7).
+isSWAPN :: Word8 -> ByteString -> Bool
+isSWAPN b bs = isJust (readSWAPN b bs)
+
+-- | Determine if a byte represents an 'EXCHANGE' opcode (0xe8).
+isEXCHANGE :: Word8 -> ByteString -> Bool
+isEXCHANGE b bs = isJust (readEXCHANGE b bs)
+
 -- | Read a 'DUP' opcode ('DUP1' -- 'DUP16') safely.
 readDUP :: Word8 -> Maybe Opcode
 readDUP b = do
@@ -165,6 +191,42 @@ readPUSH b bs = do
   let n = fromIntegral (b - 0x60 + 1)
   PUSH <$> word256 (BS.take n bs)
 
+-- | Read a 'DUPN' opcode (0xe6) safely, reading its 1-byte immediate
+-- operand from @bs@. An absent immediate is 0, matching the EVM rule that
+-- code reads as 0 beyond its end. Immediates in the range 0x5b--0x7f are
+-- invalid instructions and do not decode
+-- (see <https://eips.ethereum.org/EIPS/eip-8024>).
+readDUPN :: Word8 -> ByteString -> Maybe Opcode
+readDUPN b bs = do
+  guard (b == 0xe6)
+  let x = immediateByte bs
+  guard (validSingle x)
+  pure (DUPN (decodeSingle x))
+
+-- | Read a 'SWAPN' opcode (0xe7) safely, reading its 1-byte immediate
+-- operand from @bs@; see 'readDUPN'.
+readSWAPN :: Word8 -> ByteString -> Maybe Opcode
+readSWAPN b bs = do
+  guard (b == 0xe7)
+  let x = immediateByte bs
+  guard (validSingle x)
+  pure (SWAPN (decodeSingle x))
+
+-- | Read an 'EXCHANGE' opcode (0xe8) safely, reading its 1-byte immediate
+-- operand from @bs@; see 'readDUPN'.
+readEXCHANGE :: Word8 -> ByteString -> Maybe Opcode
+readEXCHANGE b bs = do
+  guard (b == 0xe8)
+  let x = immediateByte bs
+  guard (validPair x)
+  pure (uncurry EXCHANGE (decodePair x))
+
+-- | The 1-byte immediate operand of a 'DUPN', 'SWAPN' or 'EXCHANGE'
+-- instruction. An absent immediate is 0, matching the EVM rule that code
+-- reads as 0 beyond its end.
+immediateByte :: ByteString -> Word8
+immediateByte = maybe 0 fst . BS.uncons
+
 -- | Parse an 'Opcode' from a 'Word8'. In case of 'PUSH' instructions, read the
 -- constant being pushed from a subsequent 'ByteString'.
 readOp :: Word8 -> ByteString -> Maybe Opcode
@@ -173,6 +235,9 @@ readOp word bs
   <|> readSWAP word
   <|> readLOG word
   <|> readPUSH word bs
+  <|> readDUPN word bs
+  <|> readSWAPN word bs
+  <|> readEXCHANGE word bs
   <|> case word of
     -- 0s: Stop and Arithmetic Operations
     0x00 -> pure STOP
@@ -238,6 +303,7 @@ readOp word bs
     0x48 -> pure BASEFEE
     0x49 -> pure BLOBHASH
     0x4a -> pure BLOBBASEFEE
+    0x4b -> pure SLOTNUM
 
     -- 50s: Stack, Memory, Storage and Flow Operations
     0x50 -> pure POP
@@ -298,13 +364,16 @@ word256 = eitherToMaybe . getWord256 . padLeft 32
 opcodeText :: Opcode -> Text
 opcodeText = opcodeName . opcodeSpec
 
--- | Calculate the size in bytes of an encoded opcode. The only 'Opcode'
--- that uses more than one byte is 'PUSH'. Sizes are trivially determined
--- for only 'Opcode' with unlabelled jumps, since we cannot know e.g. where
--- the label of a 'EVM.Opcode.LabelledOpcode' points to before code generation
--- has completed.
+-- | Calculate the size in bytes of an encoded opcode. The 'Opcode's that
+-- use more than one byte are 'PUSH', 'DUPN', 'SWAPN' and 'EXCHANGE'. Sizes
+-- are trivially determined for only 'Opcode' with unlabelled jumps, since
+-- we cannot know e.g. where the label of a 'EVM.Opcode.LabelledOpcode'
+-- points to before code generation has completed.
 opcodeSize :: Num i => Opcode -> i
 opcodeSize (PUSH n) = List.genericLength . uncurry (:) $ push' n
+opcodeSize DUPN{} = 2
+opcodeSize SWAPN{} = 2
+opcodeSize EXCHANGE{} = 2
 opcodeSize _opcode = 1
 
 -- | Convert a @['Opcode']@ to a string of ASCII hexadecimals.
@@ -320,4 +389,7 @@ pack = BS.pack . List.concatMap toBytes
 -- To convert many 'Opcode's to bytecode, use 'pack'.
 toBytes :: Opcode -> [Word8]
 toBytes (PUSH n) = uncurry (:) (push' n)
+toBytes (DUPN n) = [0xe6, encodeSingle n]
+toBytes (SWAPN n) = [0xe7, encodeSingle n]
+toBytes (EXCHANGE n m) = [0xe8, encodePair n m]
 toBytes opcode = [ opcodeEncoding (opcodeSpec opcode) ]

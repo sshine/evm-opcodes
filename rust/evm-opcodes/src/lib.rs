@@ -10,6 +10,7 @@
 //! comments for the references to these additions.
 
 mod encode;
+mod immediate;
 mod push;
 mod spec;
 
@@ -18,8 +19,9 @@ pub mod positional;
 pub mod traversal;
 
 pub use encode::{
-    is_dup, is_log, is_push, is_swap, opcode_size, pack, read_dup, read_log, read_op, read_push,
-    read_swap, to_bytes, to_hex,
+    is_dup, is_dupn, is_exchange, is_log, is_push, is_swap, is_swapn, opcode_size, pack, read_dup,
+    read_dupn, read_exchange, read_log, read_op, read_push, read_swap, read_swapn, to_bytes,
+    to_hex,
 };
 pub use push::push_bytes;
 pub use ruint::aliases::U256;
@@ -96,6 +98,7 @@ pub enum Opcode<J> {
     Basefee,     // 0x48, https://eips.ethereum.org/EIPS/eip-3198
     Blobhash,    // 0x49, https://eips.ethereum.org/EIPS/eip-4844
     Blobbasefee, // 0x4a, https://eips.ethereum.org/EIPS/eip-7516
+    Slotnum,     // 0x4b, https://eips.ethereum.org/EIPS/eip-7843
 
     // 50s: Stack, Memory, Storage and Flow Operations
     Pop,         // 0x50
@@ -125,6 +128,16 @@ pub enum Opcode<J> {
     // a0s: Logging Operations (LOG0 - LOG4, 0xa0 - 0xa4)
     Log(Ord5),
 
+    // e0s: Extended Stack Operations (DUPN, SWAPN, EXCHANGE)
+    //
+    // Each carries a 1-byte immediate operand, so like `PUSH` these encode to
+    // more than one byte. `Dupn(n)` and `Swapn(n)` operate on the n'th stack
+    // item, n ranging 17 - 235; `Exchange(n, m)` swaps the (n+1)'th and
+    // (m+1)'th stack items, with 1 <= n < m and n + m <= 30.
+    Dupn(u8),         // 0xe6, https://eips.ethereum.org/EIPS/eip-8024
+    Swapn(u8),        // 0xe7, https://eips.ethereum.org/EIPS/eip-8024
+    Exchange(u8, u8), // 0xe8, https://eips.ethereum.org/EIPS/eip-8024
+
     // f0s: System Operations
     Create,       // 0xf0
     Call,         // 0xf1
@@ -135,7 +148,7 @@ pub enum Opcode<J> {
     Staticcall,   // 0xfa
     Revert,       // 0xfd, https://eips.ethereum.org/EIPS/eip-140
     Invalid,      // 0xfe, https://eips.ethereum.org/EIPS/eip-141
-    Selfdestruct, // 0xff, https://eips.ethereum.org/EIPS/eip-6
+    Selfdestruct, // 0xff, https://eips.ethereum.org/EIPS/eip-6, https://eips.ethereum.org/EIPS/eip-6780, https://eips.ethereum.org/EIPS/eip-8246
 }
 
 /// A plain, parameterless EVM opcode (basic stack-based jumps).
@@ -260,7 +273,10 @@ impl<J> Opcode<J> {
                     Push(n) => Push(n),
                     Push0 => Push0,
                     Dup(i) => Dup(i),
+                    Dupn(n) => Dupn(n),
                     Swap(i) => Swap(i),
+                    Swapn(n) => Swapn(n),
+                    Exchange(n, m) => Exchange(n, m),
                     Log(i) => Log(i),
                     $( $v => $v, )+
                 }
@@ -322,6 +338,7 @@ impl<J> Opcode<J> {
             Basefee,
             Blobhash,
             Blobbasefee,
+            Slotnum,
             Pop,
             Mload,
             Mstore,

@@ -34,6 +34,24 @@ When pushing a constant to the stack, EVM uses `push0`, `push1`, `push2`, ...,
 `push32` where the number 0-32 refers to how many bytes the constant occupies.
 Instead of having 32 unique push commands, this library has a single `PUSH !Word256` constructor that serializes to the right `push1`, `push2`, etc.
 
+## Opcodes with immediate operands
+
+Since the Amsterdam (Glamsterdam) upgrade, three more opcodes carry an
+immediate operand: `DUPN` (0xe6) and `SWAPN` (0xe7) duplicate or swap the
+n'th stack item for any n from 17 to 235, and `EXCHANGE` (0xe8) swaps two
+stack items at depths of up to 31 ([EIP-8024]). Like `PUSH`, they serialize
+to more than one byte:
+
+```haskell
+λ> import EVM.Opcode
+λ> toHex [DUPN 17, SWAPN 108, EXCHANGE 2 3] :: String
+"e680e7dbe89d"
+```
+
+The immediate bytes avoid the ranges 0x5b-0x7f (0x52-0x7f for `EXCHANGE`)
+that would interfere with `JUMPDEST` analysis; reading such an immediate
+does not decode, matching the `INVALID_DUPN` and friends of the EIP.
+
 ## Example
 
 Imagine translating the following C program to EVM opcodes:
@@ -130,3 +148,5 @@ kilobytes at present time.
 λ> fmap (fmap opcodeText . P.translate) (L.translate opcodes)
 Right ["push3 65537","jump","stop","stop","stop",...,"jumpdest"]
 ```
+
+[eip-8024]: https://eips.ethereum.org/EIPS/eip-8024

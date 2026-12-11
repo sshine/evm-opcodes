@@ -101,6 +101,7 @@ mapOpcodeM mapper opcode = case opcode of
   BASEFEE     -> mapOnOther' BASEFEE BASEFEE
   BLOBHASH    -> mapOnOther' BLOBHASH BLOBHASH
   BLOBBASEFEE -> mapOnOther' BLOBBASEFEE BLOBBASEFEE
+  SLOTNUM     -> mapOnOther' SLOTNUM SLOTNUM
 
   -- 50s: Stack, Memory, Storage and Flow Operations
   POP       -> mapOnOther' POP POP
@@ -128,6 +129,11 @@ mapOpcodeM mapper opcode = case opcode of
 
   -- a0s: Logging Operations (LOG)
   LOG i     -> mapOnOther' (LOG i) (LOG i)
+
+  -- e0s: Extended Stack Operations
+  DUPN n       -> mapOnOther' (DUPN n) (DUPN n)
+  SWAPN n      -> mapOnOther' (SWAPN n) (SWAPN n)
+  EXCHANGE n m -> mapOnOther' (EXCHANGE n m) (EXCHANGE n m)
 
   -- f0s: System Operations
   CREATE       -> mapOnOther' CREATE CREATE

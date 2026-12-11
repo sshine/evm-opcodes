@@ -15,7 +15,7 @@
 module EVM.Opcode.Internal where
 
 import Control.Monad (void)
-import Data.Bits (shift)
+import Data.Bits (shift, xor)
 import Data.DoubleWord (Word256)
 import qualified Data.List as List
 import Data.Text (Text)
@@ -95,6 +95,7 @@ data Opcode' j
   | BASEFEE           -- ^ 0x48, https://eips.ethereum.org/EIPS/eip-3198
   | BLOBHASH          -- ^ 0x49, https://eips.ethereum.org/EIPS/eip-4844
   | BLOBBASEFEE       -- ^ 0x4a, https://eips.ethereum.org/EIPS/eip-7516
+  | SLOTNUM           -- ^ 0x4b, https://eips.ethereum.org/EIPS/eip-7843
 
   -- 50s: Stack, Memory, Storage and Flow Operations
   | POP               -- ^ 0x50
@@ -126,6 +127,11 @@ data Opcode' j
   -- a0s: Logging Operations
   | LOG !Ord5         -- ^ 0xa0 - 0xa4 ('LOG0' - 'LOG4')
 
+  -- e0s: Extended Stack Operations
+  | DUPN !Word8           -- ^ 0xe6, https://eips.ethereum.org/EIPS/eip-8024 ('DUPN' 17 - 235)
+  | SWAPN !Word8          -- ^ 0xe7, https://eips.ethereum.org/EIPS/eip-8024 ('SWAPN' 17 - 235)
+  | EXCHANGE !Word8 !Word8 -- ^ 0xe8, https://eips.ethereum.org/EIPS/eip-8024 ('EXCHANGE' n m, n < m, n + m <= 30)
+
   -- f0s: System Operations
   | CREATE            -- ^ 0xf0
   | CALL              -- ^ 0xf1
@@ -136,7 +142,7 @@ data Opcode' j
   | STATICCALL        -- ^ 0xfa
   | REVERT            -- ^ 0xfd, https://eips.ethereum.org/EIPS/eip-140
   | INVALID           -- ^ 0xfe, https://eips.ethereum.org/EIPS/eip-141
-  | SELFDESTRUCT      -- ^ 0xff, https://eips.ethereum.org/EIPS/eip-6
+  | SELFDESTRUCT      -- ^ 0xff, https://eips.ethereum.org/EIPS/eip-6, https://eips.ethereum.org/EIPS/eip-6780, https://eips.ethereum.org/EIPS/eip-8246
   deriving (Eq, Ord, Functor)
 
 -- | Convert any @'Opcode'' a@ into an @'Opcode'' ()@.
@@ -286,6 +292,7 @@ opcodeSpec opcode = case opcode of
   BASEFEE        -> OpcodeSpec 0x48 0 1 "basefee"
   BLOBHASH       -> OpcodeSpec 0x49 1 1 "blobhash"
   BLOBBASEFEE    -> OpcodeSpec 0x4a 0 1 "blobbasefee"
+  SLOTNUM        -> OpcodeSpec 0x4b 0 1 "slotnum"
 
   -- 50s: Stack, Memory, Storage and Flow Operations
   --                    Hex  α δ
@@ -346,6 +353,26 @@ opcodeSpec opcode = case opcode of
                   , opcodeName     = "log" <> Text.pack (show wi)
                   }
 
+  -- e0s: Extended Stack Operations
+  DUPN n ->
+    OpcodeSpec { opcodeEncoding = 0xe6
+               , opcodeAlpha    = n
+               , opcodeDelta    = n + 1
+               , opcodeName     = "dupn " <> Text.pack (show n)
+               }
+  SWAPN n ->
+    OpcodeSpec { opcodeEncoding = 0xe7
+               , opcodeAlpha    = n + 1
+               , opcodeDelta    = n + 1
+               , opcodeName     = "swapn " <> Text.pack (show n)
+               }
+  EXCHANGE n m ->
+    OpcodeSpec { opcodeEncoding = 0xe8
+               , opcodeAlpha    = m + 1
+               , opcodeDelta    = m + 1
+               , opcodeName     = "exchange " <> Text.pack (show n) <> " " <> Text.pack (show m)
+               }
+
   -- f0s: System Operations
   --                      Hex  α δ
   CREATE       -> OpcodeSpec 0xf0 3 1 "create"
@@ -361,6 +388,9 @@ opcodeSpec opcode = case opcode of
 
 instance Show a => Show (Opcode' a) where
   show (PUSH n) = "PUSH " <> show n
+  show (DUPN n) = "DUPN " <> show n
+  show (SWAPN n) = "SWAPN " <> show n
+  show (EXCHANGE n m) = "EXCHANGE " <> show n <> " " <> show m
   show (JUMP j) = "JUMP " <> show j
   show (JUMPI j) = "JUMPI " <> show j
   show (JUMPDEST j) = "JUMPDEST " <> show j
@@ -373,6 +403,58 @@ push' i | i < 256 = (0x60, [fromIntegral i])
 push' i = (opcode + 1, arg <> [fromIntegral i])
   where
     (opcode, arg) = push' (i `shift` (-8))
+
+-- | The immediate operand of a 'DUPN' or 'SWAPN' instruction encodes the
+-- operand @n@ (17--235) as a single byte. 'Word8' arithmetic wraps modulo
+-- 256, matching EIP-8024's @encode_single@.
+--
+-- The encoding is such that the immediate never takes the values
+-- 0x5b--0x7f ('validSingle' documents why), and 'encodeSingle' inverts
+-- 'decodeSingle' on the operand range 17--235:
+--
+-- > encodeSingle 17  == 0x80
+-- > decodeSingle 0x80 == 17
+encodeSingle :: Word8 -> Word8
+encodeSingle n = n + 111
+
+-- | Decode the immediate operand of a 'DUPN' or 'SWAPN' instruction into its
+-- operand @n@ (17--235), EIP-8024's @decode_single@.
+decodeSingle :: Word8 -> Word8
+decodeSingle x = x + 145
+
+-- | The immediate operand of an 'EXCHANGE' instruction packs the two
+-- operands @n@ and @m@ (with @1 <= n < m@ and @n + m <= 30@) into a single
+-- byte, EIP-8024's @encode_pair@.
+--
+-- > encodePair 2 3   == 0x9d  -- EXCHANGE 2 3
+-- > encodePair 1 19  == 0x2f  -- EXCHANGE 1 19
+-- > encodePair 14 16 == 0x50  -- EXCHANGE 14 16
+encodePair :: Word8 -> Word8 -> Word8
+encodePair n m = (16 * q + r) `xor` 143
+ where
+  (q, r) | m <= 16   = (n - 1, m - 1)
+         | otherwise = (29 - m, n - 1)
+
+-- | Decode the immediate operand of an 'EXCHANGE' instruction into its two
+-- operands @(n, m)@, EIP-8024's @decode_pair@.
+decodePair :: Word8 -> (Word8, Word8)
+decodePair x =
+  let k = x `xor` 143
+      (q, r) = k `divMod` 16
+  in if q < r then (q + 1, r + 1) else (r + 1, 29 - q)
+
+-- | Whether a byte is a valid immediate for 'DUPN' and 'SWAPN'. The bytes
+-- 0x5b--0x7f are invalid instructions: 0x5b is 'JUMPDEST' and 0x60--0x7f are
+-- 'PUSH1'--'PUSH32', so masking them from these opcodes' immediates keeps
+-- 'JUMPDEST' analysis unchanged (see EIP-8024).
+validSingle :: Word8 -> Bool
+validSingle x = x <= 90 || x >= 128
+
+-- | Whether a byte is a valid immediate for 'EXCHANGE'. The bytes
+-- 0x52--0x7f are invalid instructions, for the same reason as
+-- 'validSingle'.
+validPair :: Word8 -> Bool
+validPair x = x <= 81 || x >= 128
 
 -- | Provide both 'SHA3' and 'KECCAK256' patterns for backwards-compatibility
 -- 

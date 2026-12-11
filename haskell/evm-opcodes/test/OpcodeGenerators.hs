@@ -7,6 +7,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.DoubleWord (Word256)
 import Data.Text (Text)
 import qualified Data.Text as Text
+import Data.Word (Word8)
 
 import Hedgehog
 import qualified Hedgehog.Gen as Gen
@@ -35,6 +36,7 @@ genOpcode =
     <$> Gen.frequency
       [ (3, genOpcode'1)
       , (1, genPushOpcode)
+      , (1, genDupnSwapnExchangeOpcode)
       , (1, genJumpyOpcode)
       ]
 
@@ -64,6 +66,7 @@ genLabelledOpcode =
   Gen.frequency
     [ (3, genOpcode'1)
     , (1, genPushOpcode)
+    , (1, genDupnSwapnExchangeOpcode)
     , (1, genLabelledJumpOpcode)
     ]
 
@@ -75,6 +78,7 @@ genOpcodeN =
   Gen.frequency
     [ (length opcode1, genOpcode'1)
     , (1, genPushOpcode)
+    , (1, genDupnSwapnExchangeOpcode)
     ]
 
 -- | A list of opcodes of byte size 1.
@@ -137,6 +141,7 @@ opcode1 =
   , BASEFEE
   , BLOBHASH
   , BLOBBASEFEE
+  , SLOTNUM
   , POP
   , MLOAD
   , MSTORE
@@ -167,6 +172,29 @@ opcode1 =
 
 genPushOpcode :: Gen (Opcode' a)
 genPushOpcode = PUSH <$> genWord256
+
+-- | Generate a 'DUPN', 'SWAPN' or 'EXCHANGE' opcode (0xe6 - 0xe8).
+--
+-- 'DUPN' and 'SWAPN' operate on the n'th stack item, where n ranges
+-- 17--235, and 'EXCHANGE n m' swaps the (n+1)'th and (m+1)'th stack items,
+-- where 1 <= n < m and n + m <= 30
+-- (see <https://eips.ethereum.org/EIPS/eip-8024>).
+genDupnSwapnExchangeOpcode :: Gen (Opcode' a)
+genDupnSwapnExchangeOpcode =
+  Gen.choice
+    [ DUPN <$> genNth
+    , SWAPN <$> genNth
+    , uncurry EXCHANGE <$> genExchangeOperands
+    ]
+ where
+  genNth :: Gen Word8
+  genNth = Gen.integral (Range.constant 17 235)
+
+  genExchangeOperands :: Gen (Word8, Word8)
+  genExchangeOperands = do
+    n <- Gen.integral (Range.constant 1 14)
+    m <- Gen.integral (Range.constant (n + 1) (30 - n))
+    pure (n, m)
 
 genJumpyOpcode :: Gen Opcode
 genJumpyOpcode =

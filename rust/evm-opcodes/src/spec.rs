@@ -110,6 +110,7 @@ pub fn opcode_spec<J>(opcode: &Opcode<J>) -> OpcodeSpec {
         Basefee => OpcodeSpec::new(0x48, 0, 1, "basefee"),
         Blobhash => OpcodeSpec::new(0x49, 1, 1, "blobhash"),
         Blobbasefee => OpcodeSpec::new(0x4a, 0, 1, "blobbasefee"),
+        Slotnum => OpcodeSpec::new(0x4b, 0, 1, "slotnum"),
 
         // 50s: Stack, Memory, Storage and Flow Operations
         Pop => OpcodeSpec::new(0x50, 1, 0, "pop"),
@@ -173,6 +174,26 @@ pub fn opcode_spec<J>(opcode: &Opcode<J>) -> OpcodeSpec {
             }
         }
 
+        // e0s: Extended Stack Operations (DUPN, SWAPN, EXCHANGE)
+        Dupn(n) => OpcodeSpec {
+            encoding: 0xe6,
+            alpha: *n,
+            delta: n.saturating_add(1),
+            name: format!("dupn {n}"),
+        },
+        Swapn(n) => OpcodeSpec {
+            encoding: 0xe7,
+            alpha: n.saturating_add(1),
+            delta: n.saturating_add(1),
+            name: format!("swapn {n}"),
+        },
+        Exchange(n, m) => OpcodeSpec {
+            encoding: 0xe8,
+            alpha: m.saturating_add(1),
+            delta: m.saturating_add(1),
+            name: format!("exchange {n} {m}"),
+        },
+
         // f0s: System Operations
         Create => OpcodeSpec::new(0xf0, 3, 1, "create"),
         Call => OpcodeSpec::new(0xf1, 7, 1, "call"),
@@ -225,6 +246,9 @@ impl<J: JumpAnnotDisplay> fmt::Display for Opcode<J> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Opcode::Push(n) => write!(f, "PUSH {n}"),
+            Opcode::Dupn(n) => write!(f, "DUPN {n}"),
+            Opcode::Swapn(n) => write!(f, "SWAPN {n}"),
+            Opcode::Exchange(n, m) => write!(f, "EXCHANGE {n} {m}"),
             Opcode::Jump(j) => {
                 write!(f, "JUMP")?;
                 j.fmt_jump_annot(f)

@@ -1,5 +1,5 @@
 name:         evm-opcodes
-version:      0.4.0
+version:      0.4.1
 synopsis:     'Opcode types for Ethereum Virtual Machine (EVM)'
 description:  'This library provides opcode types for the Ethereum Virtual Machine.'
 category:     Ethereum, Finance, Network
@@ -44,12 +44,12 @@ tests:
     source-dirs: test
     dependencies:
       - evm-opcodes
-      - tasty
-      - tasty-discover
-      - tasty-hspec
-      - tasty-hedgehog
-      - hedgehog
-      - hspec
+      - tasty                 >= 1.4 && < 1.6
+      - tasty-discover        >= 5.0 && < 6
+      - tasty-hspec           >= 1.2 && < 1.4
+      - tasty-hedgehog        >= 1.4 && < 1.5
+      - hedgehog              >= 1.0 && < 2
+      - hspec                 >= 2.7 && < 2.12
 
 benchmarks:
   bench:
@@ -57,5 +57,5 @@ benchmarks:
     source-dirs: bench
     dependencies:
       - evm-opcodes
-      - tasty-bench
+      - tasty-bench           >= 0.3 && < 0.6
     # ghc-options: -O2

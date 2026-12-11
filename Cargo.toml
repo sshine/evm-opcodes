@@ -3,11 +3,10 @@ resolver = "2"
 members = ["rust/*"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 license = "MIT"
 authors = ["Simon Shine <simon@simonshine.dk>"]
-homepage = "https://github.com/sshine/evm-opcodes"
 repository = "https://github.com/sshine/evm-opcodes"
 
 [workspace.lints.rust]

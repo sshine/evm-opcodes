@@ -27,7 +27,7 @@
           ++ [
             rust-toolchain
             config.treefmt.build.wrapper
-            config.hk-nix.package
+            config.hk-nix.hk
             pkgs.just
             pkgs.deadnix
           ];

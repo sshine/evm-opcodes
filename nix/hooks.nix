@@ -1,5 +1,7 @@
-# Git hooks via hk-nix. The generated hk.pkl is symlinked into the repo root by
-# the devshell startup hook (see devshell.nix); hk.pkl is gitignored.
+# Git hooks via hk-nix. The devshell puts `config.hk-nix.hk` on PATH — hk with
+# the generated config baked in as HK_FILE — and the devshell startup hook
+# installs the git hooks from it (see devshell.nix). Nothing is written into
+# the working tree.
 { inputs, ... }:
 {
   imports = [ inputs.hk-nix.flakeModules.default ];

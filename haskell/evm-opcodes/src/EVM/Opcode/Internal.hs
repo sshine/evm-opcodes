@@ -586,6 +586,200 @@ introducedIn opcode = case opcode of
 availableIn :: Fork -> Opcode' f j -> Bool
 availableIn fork = (<= fork) . introducedIn
 
+-- | The static gas cost of an opcode at a given fork.
+--
+-- Only the fork-dependent static cost is modelled. Dynamic components are
+-- excluded: memory expansion, per-word copy and hashing costs, EXP's
+-- per-byte cost, LOG topics and data, CALL value transfers and account
+-- creation, and SSTORE's storage-dependent cost. From Berlin (EIP-2929),
+-- account and slot accesses cost less when warm, which is why 'WarmCold'
+-- exists.
+data OpcodeGas
+  = Fixed !Word
+  | WarmCold
+      { gasWarm :: !Word
+      , gasCold :: !Word
+      }
+  | Dynamic
+  deriving (Eq, Show)
+
+-- | The static gas cost of an opcode at a fork, or 'Nothing' when the fork
+-- predates the opcode.
+opcodeGas :: Fork -> Opcode' f j -> Maybe OpcodeGas
+opcodeGas fork opcode
+  | availableIn fork opcode = Just (staticGas fork opcode)
+  | otherwise = Nothing
+
+-- | The static gas cost, assuming the opcode exists at the fork.
+staticGas :: Fork -> Opcode' f j -> OpcodeGas
+staticGas fork opcode = case opcode of
+  -- 0s: Stop and Arithmetic Operations
+  STOP -> Fixed 0
+  ADD -> Fixed 3
+  MUL -> Fixed 5
+  SUB -> Fixed 3
+  DIV -> Fixed 5
+  SDIV -> Fixed 5
+  MOD -> Fixed 5
+  SMOD -> Fixed 5
+  ADDMOD -> Fixed 8
+  MULMOD -> Fixed 8
+  EXP -> Fixed 10 -- plus a per-byte cost (10, then 50 from Spurious)
+  SIGNEXTEND -> Fixed 5
+
+  -- 10s: Comparison & Bitwise Logic Operations
+  LT -> Fixed 3
+  GT -> Fixed 3
+  SLT -> Fixed 3
+  SGT -> Fixed 3
+  EQ -> Fixed 3
+  ISZERO -> Fixed 3
+  AND -> Fixed 3
+  OR -> Fixed 3
+  XOR -> Fixed 3
+  NOT -> Fixed 3
+  BYTE -> Fixed 3
+  SHL -> Fixed 3
+  SHR -> Fixed 3
+  SAR -> Fixed 3
+  CLZ -> Fixed 3
+
+  -- 20s: KECCAK256
+  KECCAK256 -> Fixed 30 -- plus 6 per word
+
+  -- 30s: Environmental Information
+  ADDRESS -> Fixed 2
+  BALANCE -> balanceGas fork
+  ORIGIN -> Fixed 2
+  CALLER -> Fixed 2
+  CALLVALUE -> Fixed 2
+  CALLDATALOAD -> Fixed 3
+  CALLDATASIZE -> Fixed 2
+  CALLDATACOPY -> Fixed 3 -- plus 3 per word
+  CODESIZE -> Fixed 2
+  CODECOPY -> Fixed 3 -- plus 3 per word
+  GASPRICE -> Fixed 2
+  EXTCODESIZE -> extcodeGas fork
+  EXTCODECOPY -> extcodeGas fork -- plus 3 per word
+  RETURNDATASIZE -> Fixed 2
+  RETURNDATACOPY -> Fixed 3 -- plus 3 per word
+  EXTCODEHASH -> extcodehashGas fork
+
+  -- 40s: Block Information
+  BLOCKHASH -> Fixed 20
+  COINBASE -> Fixed 2
+  TIMESTAMP -> Fixed 2
+  NUMBER -> Fixed 2
+  PREVRANDAO -> Fixed 2
+  GASLIMIT -> Fixed 2
+  CHAINID -> Fixed 2
+  SELFBALANCE -> Fixed 5
+  BASEFEE -> Fixed 2
+  BLOBHASH -> Fixed 3
+  BLOBBASEFEE -> Fixed 2
+  SLOTNUM -> Fixed 2
+
+  -- 50s: Stack, Memory, Storage and Flow Operations
+  POP -> Fixed 2
+  MLOAD -> Fixed 3 -- plus memory expansion
+  MSTORE -> Fixed 3 -- plus memory expansion
+  MSTORE8 -> Fixed 3 -- plus memory expansion
+  SLOAD -> sloadGas fork
+  SSTORE -> Dynamic
+  JUMP _ -> Fixed 8
+  JUMPI _ -> Fixed 10
+  PC -> Fixed 2
+  MSIZE -> Fixed 2
+  GAS -> Fixed 2
+  JUMPDEST _ -> Fixed 1
+  TLOAD -> Fixed 100
+  TSTORE -> Fixed 100
+  MCOPY -> Fixed 3 -- plus 3 per word
+
+  -- 5f, 60s & 70s: Push Operations
+  PUSH0 -> Fixed 2
+  PUSH _ -> Fixed 3
+
+  -- 80s: Duplication Operations (DUP)
+  DUP _ -> Fixed 3
+
+  -- 90s: Exchange operations (SWAP)
+  SWAP _ -> Fixed 3
+
+  -- a0s: Logging Operations (LOG)
+  LOG _ -> Fixed 375 -- plus 375 per topic and 8 per byte
+
+  -- e0s: Extended Stack Operations
+  DUPN _ -> Fixed 3
+  SWAPN _ -> Fixed 3
+  EXCHANGE _ _ -> Fixed 3
+
+  -- f0s: System Operations
+  CREATE -> Fixed 32000
+  CALL -> callGas fork
+  CALLCODE -> callGas fork
+  RETURN -> Fixed 0
+  DELEGATECALL -> callGas fork
+  CREATE2 -> Fixed 32000 -- plus 6 per word
+  STATICCALL -> staticcallGas fork
+  REVERT -> Fixed 0
+  INVALID -> Fixed 0 -- consumes all remaining gas
+  SELFDESTRUCT -> selfdestructGas fork
+
+-- | 'BALANCE': 20, then 400 in Tangerine, 700 in Istanbul, and warm/cold
+-- from Berlin.
+balanceGas :: Fork -> OpcodeGas
+balanceGas fork
+  | fork < Tangerine = Fixed 20
+  | fork < Istanbul = Fixed 400
+  | fork < Berlin = Fixed 700
+  | otherwise = WarmCold 100 2600
+
+-- | 'EXTCODESIZE' and 'EXTCODECOPY': 20, then 700 in Tangerine, and
+-- warm/cold from Berlin.
+extcodeGas :: Fork -> OpcodeGas
+extcodeGas fork
+  | fork < Tangerine = Fixed 20
+  | fork < Berlin = Fixed 700
+  | otherwise = WarmCold 100 2600
+
+-- | 'EXTCODEHASH': 400 from Constantinople, 700 from Istanbul, and
+-- warm/cold from Berlin.
+extcodehashGas :: Fork -> OpcodeGas
+extcodehashGas fork
+  | fork < Istanbul = Fixed 400
+  | fork < Berlin = Fixed 700
+  | otherwise = WarmCold 100 2600
+
+-- | 'SLOAD': 50, then 200 in Tangerine, 800 in Istanbul, and warm/cold
+-- from Berlin.
+sloadGas :: Fork -> OpcodeGas
+sloadGas fork
+  | fork < Tangerine = Fixed 50
+  | fork < Istanbul = Fixed 200
+  | fork < Berlin = Fixed 800
+  | otherwise = WarmCold 100 2100
+
+-- | 'CALL', 'CALLCODE' and 'DELEGATECALL': 40, then 700 in Tangerine, and
+-- warm/cold from Berlin.
+callGas :: Fork -> OpcodeGas
+callGas fork
+  | fork < Tangerine = Fixed 40
+  | fork < Berlin = Fixed 700
+  | otherwise = WarmCold 100 2600
+
+-- | 'STATICCALL': 700 from Byzantium, and warm/cold from Berlin.
+staticcallGas :: Fork -> OpcodeGas
+staticcallGas fork
+  | fork < Berlin = Fixed 700
+  | otherwise = WarmCold 100 2600
+
+-- | 'SELFDESTRUCT': free until Tangerine, then 5000.
+selfdestructGas :: Fork -> OpcodeGas
+selfdestructGas fork
+  | fork < Tangerine = Fixed 0
+  | otherwise = Fixed 5000
+
 instance Show a => Show (Opcode' f a) where
   show (PUSH n) = "PUSH " <> show n
   show (DUPN n) = "DUPN " <> show n

@@ -51,6 +51,10 @@ availableAt = availableIn
 validateFor :: Fork -> [Opcode 'Amsterdam] -> Either [(Int, Fork)] ()
 validateFor = validateFork
 
+-- | 'opcodeGas' with the opcode pinned, for use with literals.
+gasOf :: Fork -> Opcode 'Amsterdam -> Maybe OpcodeGas
+gasOf = opcodeGas
+
 -- Property: Jump-free non-PUSH opcodes have size 1.
 hprop_opcodeSize_1 :: Property
 hprop_opcodeSize_1 = property $ do
@@ -435,3 +439,36 @@ spec_EVM_Opcode_Fork =
       (SHA3 :: Opcode 'Amsterdam) `shouldBe` KECCAK256
       (DIFFICULTY :: Opcode 'Amsterdam) `shouldBe` PREVRANDAO
       (SUICIDE :: Opcode 'Amsterdam) `shouldBe` SELFDESTRUCT
+
+-- | Static gas costs per fork.
+spec_EVM_Opcode_Gas :: Spec
+spec_EVM_Opcode_Gas =
+  describe "opcodeGas" $ do
+    it "prices fork-invariant opcodes" $ do
+      gasOf Frontier ADD `shouldBe` Just (Fixed 3)
+      gasOf Frontier (JUMPDEST ()) `shouldBe` Just (Fixed 1)
+      gasOf Osaka CLZ `shouldBe` Just (Fixed 3)
+      gasOf Amsterdam SLOTNUM `shouldBe` Just (Fixed 2)
+      gasOf Amsterdam (DUPN 17) `shouldBe` Just (Fixed 3)
+
+    it "follows the fork's gas schedule" $ do
+      gasOf Frontier SLOAD `shouldBe` Just (Fixed 50)
+      gasOf Tangerine SLOAD `shouldBe` Just (Fixed 200)
+      gasOf Istanbul SLOAD `shouldBe` Just (Fixed 800)
+      gasOf Berlin SLOAD `shouldBe` Just (WarmCold 100 2100)
+      gasOf Frontier CALL `shouldBe` Just (Fixed 40)
+      gasOf Tangerine CALL `shouldBe` Just (Fixed 700)
+      gasOf Berlin CALL `shouldBe` Just (WarmCold 100 2600)
+      gasOf Frontier BALANCE `shouldBe` Just (Fixed 20)
+      gasOf Tangerine BALANCE `shouldBe` Just (Fixed 400)
+      gasOf Istanbul BALANCE `shouldBe` Just (Fixed 700)
+      gasOf Berlin BALANCE `shouldBe` Just (WarmCold 100 2600)
+      gasOf Frontier SELFDESTRUCT `shouldBe` Just (Fixed 0)
+      gasOf Tangerine SELFDESTRUCT `shouldBe` Just (Fixed 5000)
+
+    it "has no cost before the opcode exists" $ do
+      gasOf Cancun CLZ `shouldBe` Nothing
+      gasOf Osaka (DUPN 17) `shouldBe` Nothing
+
+    it "marks storage-dependent cost as dynamic" $
+      gasOf Amsterdam SSTORE `shouldBe` Just Dynamic

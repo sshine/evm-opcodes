@@ -35,6 +35,10 @@ module EVM.Opcode
   , availableIn
   , validateFork
 
+    -- * Gas
+  , OpcodeGas(..)
+  , opcodeGas
+
     -- ** Pseudo-instructions and helper functions
   , jump
   , jumpi

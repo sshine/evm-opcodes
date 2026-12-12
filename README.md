@@ -48,8 +48,10 @@ fork that predates them (enable `DataKinds` to name forks):
 ```
 
 `readOp` parses at the newest fork the library knows, `Amsterdam`;
-`validateFork` checks a program against another fork. Renamed opcodes stay
-available under both names (`SHA3`/`KECCAK256`, `DIFFICULTY`/`PREVRANDAO`,
+`validateFork` checks a program against another fork. `opcodeGas` gives the
+fork's static gas cost (`WarmCold` for the EIP-2929 warm/cold split,
+`Dynamic` for storage-dependent costs). Renamed opcodes stay available under
+both names (`SHA3`/`KECCAK256`, `DIFFICULTY`/`PREVRANDAO`,
 `SUICIDE`/`SELFDESTRUCT`).
 
 ## Opcodes with immediate operands

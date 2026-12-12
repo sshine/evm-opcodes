@@ -1,3 +1,4 @@
+{-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
 -- |
@@ -17,21 +18,21 @@ import EVM.Opcode
 import Prelude hiding (EQ, GT, LT)
 
 -- | An 'OpcodeMapper' is a collection of four mapping functions that can
--- map any @'Opcode'' a@ to an @'Opcode'' b@. For each of the three opcodes
+-- map any @'Opcode'' f a@ to an @'Opcode'' f b@. For each of the three opcodes
 -- that are annotated, 'JUMP', 'JUMPI' and 'JUMPDEST', a separate mapping
 -- function is specified, and for any other opcode, a general mapping function
 -- is specified that falls back to the same opcode of type @'Opcode'' b@.
 --
 -- See 'EVM.Opcode.Labelled.translate' for an example of usage.
-data OpcodeMapper m a b = OpcodeMapper
-  { mapOnJump     :: a -> m (Opcode' b)
-  , mapOnJumpi    :: a -> m (Opcode' b)
-  , mapOnJumpdest :: a -> m (Opcode' b)
-  , mapOnOther    :: Opcode' a -> m (Maybe (Opcode' b))
+data OpcodeMapper (f :: Fork) m a b = OpcodeMapper
+  { mapOnJump     :: a -> m (Opcode' f b)
+  , mapOnJumpi    :: a -> m (Opcode' f b)
+  , mapOnJumpdest :: a -> m (Opcode' f b)
+  , mapOnOther    :: Opcode' f a -> m (Maybe (Opcode' f b))
   }
 
 -- | Given an 'OpcodeMapper' and an @'Opcode'' a@, produce @m ('Opcode'' b)@.
-mapOpcodeM :: forall m a b. Monad m => OpcodeMapper m a b -> Opcode' a -> m (Opcode' b)
+mapOpcodeM :: forall m f a b. Monad m => OpcodeMapper f m a b -> Opcode' f a -> m (Opcode' f b)
 mapOpcodeM mapper opcode = case opcode of
   JUMP a     -> mapOnJump mapper a
   JUMPI a    -> mapOnJumpi mapper a
@@ -147,7 +148,7 @@ mapOpcodeM mapper opcode = case opcode of
   INVALID      -> mapOnOther' INVALID INVALID
   SELFDESTRUCT -> mapOnOther' SELFDESTRUCT SELFDESTRUCT
   where
-    mapOnOther' :: Opcode' a -> Opcode' b -> m (Opcode' b)
+    mapOnOther' :: Opcode' f a -> Opcode' f b -> m (Opcode' f b)
     mapOnOther' opa opbDefault = do
       res <- mapOnOther mapper opa
       case res of

@@ -1,3 +1,5 @@
+{-# LANGUAGE DataKinds #-}
+
 -- |
 -- Module: EVM.Opcode.Positional
 -- Copyright: 2018-2026 Simon Shine
@@ -20,7 +22,7 @@ module EVM.Opcode.Positional
   , jumpSize
   ) where
 
-import EVM.Opcode (Opcode, Opcode' (..), concrete, jump, jumpdest, jumpi, opcodeSize)
+import EVM.Opcode (Fork (..), Opcode, Opcode' (..), concrete, jump, jumpdest, jumpi, opcodeSize)
 
 -- | The position of an Opcode.
 type Position = Word
@@ -28,14 +30,14 @@ type Position = Word
 -- | A 'PositionalOpcode' has byte positions annotated at 'JUMP', 'JUMPI'
 -- and 'JUMPDEST'; on 'JUMP' and 'JUMPI' the positions denote where they
 -- jump to, and on 'JUMPDEST' they denote the position of the opcode itself.
-type PositionalOpcode = Opcode' Position
+type PositionalOpcode f = Opcode' f Position
 
 -- | Translate a 'PositionalOpcode' into an 'Opcode' by converting the position
 -- into a 'PUSH' instruction.
-translate :: [PositionalOpcode] -> [Opcode]
+translate :: [PositionalOpcode f] -> [Opcode f]
 translate = concatMap inline
  where
-  inline :: PositionalOpcode -> [Opcode]
+  inline :: PositionalOpcode f -> [Opcode f]
   inline (JUMP addr) = [PUSH (fromIntegral addr), jump]
   inline (JUMPI addr) = [PUSH (fromIntegral addr), jumpi]
   inline (JUMPDEST _) = [jumpdest]
@@ -43,4 +45,4 @@ translate = concatMap inline
 
 -- | The size of a jump to some absolute position.
 jumpSize :: (Num i) => Position -> i
-jumpSize pos = opcodeSize (PUSH (fromIntegral pos)) + opcodeSize jump
+jumpSize pos = opcodeSize (PUSH (fromIntegral pos)) + opcodeSize (jump :: Opcode 'Frontier)

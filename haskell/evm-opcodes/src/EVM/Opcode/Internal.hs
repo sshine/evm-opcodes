@@ -1,8 +1,15 @@
+{-# LANGUAGE ConstraintKinds #-}
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveFunctor #-}
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
+{-# LANGUAGE UndecidableInstances #-}
 
 -- |
 -- Module: EVM.Opcode.Internal
@@ -17,147 +24,219 @@ module EVM.Opcode.Internal where
 import Control.Monad (void)
 import Data.Bits (shift, xor)
 import Data.DoubleWord (Word256)
+import Data.Kind (Constraint)
 import qualified Data.List as List
 import Data.Text (Text)
 import qualified Data.Text as Text
 import Data.Word (Word8)
+import GHC.TypeLits (ErrorMessage (..), Nat, TypeError)
+import GHC.TypeNats (type (<=?))
 import Prelude hiding (EQ, GT, LT)
 
+-- | A hard fork of Ethereum, in chronological order.
+--
+-- The execution-layer forks that changed the EVM opcode set or its
+-- semantics. Difficulty-bomb-only forks (Muir Glacier, Arrow Glacier, Gray
+-- Glacier) and the DAO fork are omitted.
+data Fork
+  = Frontier
+  | Homestead
+  | Tangerine
+  | Spurious
+  | Byzantium
+  | Constantinople
+  | Petersburg
+  | Istanbul
+  | Berlin
+  | London
+  | Paris
+  | Shanghai
+  | Cancun
+  | Prague
+  | Osaka
+  | Amsterdam
+  deriving (Eq, Ord, Enum, Bounded, Show)
+
+
+-- | The chronological position of a fork.
+type family ForkOrd (f :: Fork) :: Nat where
+  ForkOrd 'Frontier       = 0
+  ForkOrd 'Homestead      = 1
+  ForkOrd 'Tangerine      = 2
+  ForkOrd 'Spurious       = 3
+  ForkOrd 'Byzantium      = 4
+  ForkOrd 'Constantinople = 5
+  ForkOrd 'Petersburg     = 6
+  ForkOrd 'Istanbul       = 7
+  ForkOrd 'Berlin         = 8
+  ForkOrd 'London         = 9
+  ForkOrd 'Paris          = 10
+  ForkOrd 'Shanghai       = 11
+  ForkOrd 'Cancun         = 12
+  ForkOrd 'Prague         = 13
+  ForkOrd 'Osaka          = 14
+  ForkOrd 'Amsterdam      = 15
+
+-- | @AtLeast need have@ holds when fork @have@ is @need@ or later. It is the
+-- constructor constraint that gates an opcode on the targeted fork, e.g.
+-- 'CLZ' requires @AtLeast 'Osaka f@.
+type AtLeast (need :: Fork) (have :: Fork) =
+  ForkCheck (ForkOrd need <=? ForkOrd have) need have
+
+-- | The constraint-level check behind 'AtLeast': it reduces to @()@ when
+-- the targeted fork is recent enough and to a readable 'TypeError'
+-- otherwise.
+type family ForkCheck (ok :: Bool) (need :: Fork) (have :: Fork) :: Constraint where
+  ForkCheck 'True _ _ = ()
+  ForkCheck 'False need have =
+    TypeError
+      ( 'Text "This opcode was introduced in " :<>: ShowType need
+          :<>: 'Text ", but the targeted fork is " :<>: ShowType have
+      )
+
 -- | An 'Opcode'' is an Ethereum VM Opcode with parameterised jumps.
+--
+-- The @f@ parameter is the targeted hard fork. An opcode can only be
+-- constructed when the targeted fork has it: @'Opcode'' 'Osaka' ()@ accepts
+-- 'CLZ', while @'Opcode'' 'Cancun' ()@ does not. Availability is monotone:
+-- an opcode introduced in an earlier fork is available in every later fork.
 --
 -- For a plain opcode using the basic EVM stack-based jumps, use
 -- 'EVM.Opcode.Opcode' instead.
 --
 -- This type is used for defining and translating from annotated opcodes, e.g.
 -- with labelled jumps.
-data Opcode' j
+data Opcode' (f :: Fork) j where
   -- 0s: Stop and Arithmetic Operations
-  = STOP              -- ^ 0x00
-  | ADD               -- ^ 0x01
-  | MUL               -- ^ 0x02
-  | SUB               -- ^ 0x03
-  | DIV               -- ^ 0x04
-  | SDIV              -- ^ 0x05
-  | MOD               -- ^ 0x06
-  | SMOD              -- ^ 0x07
-  | ADDMOD            -- ^ 0x08
-  | MULMOD            -- ^ 0x09
-  | EXP               -- ^ 0x0a
-  | SIGNEXTEND        -- ^ 0x0b
+  STOP :: Opcode' f j              -- ^ 0x00
+  ADD :: Opcode' f j               -- ^ 0x01
+  MUL :: Opcode' f j               -- ^ 0x02
+  SUB :: Opcode' f j               -- ^ 0x03
+  DIV :: Opcode' f j               -- ^ 0x04
+  SDIV :: Opcode' f j              -- ^ 0x05
+  MOD :: Opcode' f j               -- ^ 0x06
+  SMOD :: Opcode' f j              -- ^ 0x07
+  ADDMOD :: Opcode' f j            -- ^ 0x08
+  MULMOD :: Opcode' f j            -- ^ 0x09
+  EXP :: Opcode' f j               -- ^ 0x0a
+  SIGNEXTEND :: Opcode' f j        -- ^ 0x0b
 
   -- 10s: Comparison & Bitwise Logic Operations
-  | LT                -- ^ 0x10
-  | GT                -- ^ 0x11
-  | SLT               -- ^ 0x12
-  | SGT               -- ^ 0x13
-  | EQ                -- ^ 0x14
-  | ISZERO            -- ^ 0x15
-  | AND               -- ^ 0x16
-  | OR                -- ^ 0x17
-  | XOR               -- ^ 0x18
-  | NOT               -- ^ 0x19
-  | BYTE              -- ^ 0x1a
-  | SHL               -- ^ 0x1b, https://eips.ethereum.org/EIPS/eip-145
-  | SHR               -- ^ 0x1c, https://eips.ethereum.org/EIPS/eip-145
-  | SAR               -- ^ 0x1d, https://eips.ethereum.org/EIPS/eip-145
-  | CLZ               -- ^ 0x1e, https://eips.ethereum.org/EIPS/eip-7939
+  LT :: Opcode' f j                -- ^ 0x10
+  GT :: Opcode' f j                -- ^ 0x11
+  SLT :: Opcode' f j               -- ^ 0x12
+  SGT :: Opcode' f j               -- ^ 0x13
+  EQ :: Opcode' f j                -- ^ 0x14
+  ISZERO :: Opcode' f j            -- ^ 0x15
+  AND :: Opcode' f j               -- ^ 0x16
+  OR :: Opcode' f j                -- ^ 0x17
+  XOR :: Opcode' f j               -- ^ 0x18
+  NOT :: Opcode' f j               -- ^ 0x19
+  BYTE :: Opcode' f j              -- ^ 0x1a
+  SHL :: AtLeast 'Constantinople f => Opcode' f j  -- ^ 0x1b, https://eips.ethereum.org/EIPS/eip-145
+  SHR :: AtLeast 'Constantinople f => Opcode' f j  -- ^ 0x1c, https://eips.ethereum.org/EIPS/eip-145
+  SAR :: AtLeast 'Constantinople f => Opcode' f j  -- ^ 0x1d, https://eips.ethereum.org/EIPS/eip-145
+  CLZ :: AtLeast 'Osaka f => Opcode' f j           -- ^ 0x1e, https://eips.ethereum.org/EIPS/eip-7939
 
   -- 20s: KECCAK256
-  | KECCAK256         -- ^ 0x20, https://eips.ethereum.org/EIPS/eip-1803
+  KECCAK256 :: Opcode' f j         -- ^ 0x20, https://eips.ethereum.org/EIPS/eip-1803
 
   -- 30s: Environmental Information
-  | ADDRESS           -- ^ 0x30
-  | BALANCE           -- ^ 0x31
-  | ORIGIN            -- ^ 0x32
-  | CALLER            -- ^ 0x33
-  | CALLVALUE         -- ^ 0x34
-  | CALLDATALOAD      -- ^ 0x35
-  | CALLDATASIZE      -- ^ 0x36
-  | CALLDATACOPY      -- ^ 0x37
-  | CODESIZE          -- ^ 0x38
-  | CODECOPY          -- ^ 0x39
-  | GASPRICE          -- ^ 0x3a
-  | EXTCODESIZE       -- ^ 0x3b
-  | EXTCODECOPY       -- ^ 0x3c
-  | RETURNDATASIZE    -- ^ 0x3d, https://eips.ethereum.org/EIPS/eip-211
-  | RETURNDATACOPY    -- ^ 0x3e, https://eips.ethereum.org/EIPS/eip-211
-  | EXTCODEHASH       -- ^ 0x3f, https://eips.ethereum.org/EIPS/eip-1052
+  ADDRESS :: Opcode' f j           -- ^ 0x30
+  BALANCE :: Opcode' f j           -- ^ 0x31
+  ORIGIN :: Opcode' f j            -- ^ 0x32
+  CALLER :: Opcode' f j            -- ^ 0x33
+  CALLVALUE :: Opcode' f j         -- ^ 0x34
+  CALLDATALOAD :: Opcode' f j      -- ^ 0x35
+  CALLDATASIZE :: Opcode' f j      -- ^ 0x36
+  CALLDATACOPY :: Opcode' f j      -- ^ 0x37
+  CODESIZE :: Opcode' f j          -- ^ 0x38
+  CODECOPY :: Opcode' f j          -- ^ 0x39
+  GASPRICE :: Opcode' f j          -- ^ 0x3a
+  EXTCODESIZE :: Opcode' f j       -- ^ 0x3b
+  EXTCODECOPY :: Opcode' f j       -- ^ 0x3c
+  RETURNDATASIZE :: AtLeast 'Byzantium f => Opcode' f j  -- ^ 0x3d, https://eips.ethereum.org/EIPS/eip-211
+  RETURNDATACOPY :: AtLeast 'Byzantium f => Opcode' f j  -- ^ 0x3e, https://eips.ethereum.org/EIPS/eip-211
+  EXTCODEHASH :: AtLeast 'Constantinople f => Opcode' f j  -- ^ 0x3f, https://eips.ethereum.org/EIPS/eip-1052
 
   -- 40s: Block Information
-  | BLOCKHASH         -- ^ 0x40
-  | COINBASE          -- ^ 0x41
-  | TIMESTAMP         -- ^ 0x42
-  | NUMBER            -- ^ 0x43
-  | PREVRANDAO        -- ^ 0x44, https://eips.ethereum.org/EIPS/eip-4399
-  | GASLIMIT          -- ^ 0x45
-  | CHAINID           -- ^ 0x46, https://eips.ethereum.org/EIPS/eip-1344
-  | SELFBALANCE       -- ^ 0x47, https://eips.ethereum.org/EIPS/eip-1884
-  | BASEFEE           -- ^ 0x48, https://eips.ethereum.org/EIPS/eip-3198
-  | BLOBHASH          -- ^ 0x49, https://eips.ethereum.org/EIPS/eip-4844
-  | BLOBBASEFEE       -- ^ 0x4a, https://eips.ethereum.org/EIPS/eip-7516
-  | SLOTNUM           -- ^ 0x4b, https://eips.ethereum.org/EIPS/eip-7843
+  BLOCKHASH :: Opcode' f j         -- ^ 0x40
+  COINBASE :: Opcode' f j          -- ^ 0x41
+  TIMESTAMP :: Opcode' f j         -- ^ 0x42
+  NUMBER :: Opcode' f j            -- ^ 0x43
+  PREVRANDAO :: Opcode' f j        -- ^ 0x44, https://eips.ethereum.org/EIPS/eip-4399
+  GASLIMIT :: Opcode' f j          -- ^ 0x45
+  CHAINID :: AtLeast 'Istanbul f => Opcode' f j    -- ^ 0x46, https://eips.ethereum.org/EIPS/eip-1344
+  SELFBALANCE :: AtLeast 'Istanbul f => Opcode' f j  -- ^ 0x47, https://eips.ethereum.org/EIPS/eip-1884
+  BASEFEE :: AtLeast 'London f => Opcode' f j      -- ^ 0x48, https://eips.ethereum.org/EIPS/eip-3198
+  BLOBHASH :: AtLeast 'Cancun f => Opcode' f j     -- ^ 0x49, https://eips.ethereum.org/EIPS/eip-4844
+  BLOBBASEFEE :: AtLeast 'Cancun f => Opcode' f j  -- ^ 0x4a, https://eips.ethereum.org/EIPS/eip-7516
+  SLOTNUM :: AtLeast 'Amsterdam f => Opcode' f j   -- ^ 0x4b, https://eips.ethereum.org/EIPS/eip-7843
 
   -- 50s: Stack, Memory, Storage and Flow Operations
-  | POP               -- ^ 0x50
-  | MLOAD             -- ^ 0x51
-  | MSTORE            -- ^ 0x52
-  | MSTORE8           -- ^ 0x53
-  | SLOAD             -- ^ 0x54
-  | SSTORE            -- ^ 0x55
-  | JUMP j            -- ^ 0x56
-  | JUMPI j           -- ^ 0x57
-  | PC                -- ^ 0x58
-  | MSIZE             -- ^ 0x59
-  | GAS               -- ^ 0x5a
-  | JUMPDEST j        -- ^ 0x5b
-  | TLOAD             -- ^ 0x5c, https://eips.ethereum.org/EIPS/eip-1153
-  | TSTORE            -- ^ 0x5d, https://eips.ethereum.org/EIPS/eip-1153
-  | MCOPY             -- ^ 0x5e, https://eips.ethereum.org/EIPS/eip-5656
+  POP :: Opcode' f j               -- ^ 0x50
+  MLOAD :: Opcode' f j             -- ^ 0x51
+  MSTORE :: Opcode' f j            -- ^ 0x52
+  MSTORE8 :: Opcode' f j           -- ^ 0x53
+  SLOAD :: Opcode' f j             -- ^ 0x54
+  SSTORE :: Opcode' f j            -- ^ 0x55
+  JUMP :: j -> Opcode' f j         -- ^ 0x56
+  JUMPI :: j -> Opcode' f j        -- ^ 0x57
+  PC :: Opcode' f j                -- ^ 0x58
+  MSIZE :: Opcode' f j             -- ^ 0x59
+  GAS :: Opcode' f j               -- ^ 0x5a
+  JUMPDEST :: j -> Opcode' f j     -- ^ 0x5b
+  TLOAD :: AtLeast 'Cancun f => Opcode' f j        -- ^ 0x5c, https://eips.ethereum.org/EIPS/eip-1153
+  TSTORE :: AtLeast 'Cancun f => Opcode' f j       -- ^ 0x5d, https://eips.ethereum.org/EIPS/eip-1153
+  MCOPY :: AtLeast 'Cancun f => Opcode' f j        -- ^ 0x5e, https://eips.ethereum.org/EIPS/eip-5656
 
   -- 5f, 60s & 70s: Push Operations
-  | PUSH0             -- ^ 0x5f, https://eips.ethereum.org/EIPS/eip-3855
-  | PUSH !Word256     -- ^ 0x60 - 0x7f (PUSH1 - PUSH32)
+  PUSH0 :: AtLeast 'Shanghai f => Opcode' f j      -- ^ 0x5f, https://eips.ethereum.org/EIPS/eip-3855
+  PUSH :: !Word256 -> Opcode' f j  -- ^ 0x60 - 0x7f (PUSH1 - PUSH32)
 
   -- 80s: Duplication Operations (DUP)
-  | DUP !Ord16         -- ^ 0x80 - 0x8f ('DUP1' - 'DUP16')
+  DUP :: !Ord16 -> Opcode' f j     -- ^ 0x80 - 0x8f ('DUP1' - 'DUP16')
 
   -- 90s: Exchange operations (SWAP)
-  | SWAP !Ord16        -- ^ 0x90 - 0x9f ('SWAP1' - 'SWAP16')
+  SWAP :: !Ord16 -> Opcode' f j    -- ^ 0x90 - 0x9f ('SWAP1' - 'SWAP16')
 
   -- a0s: Logging Operations
-  | LOG !Ord5         -- ^ 0xa0 - 0xa4 ('LOG0' - 'LOG4')
+  LOG :: !Ord5 -> Opcode' f j      -- ^ 0xa0 - 0xa4 ('LOG0' - 'LOG4')
 
   -- e0s: Extended Stack Operations
-  | DUPN !Word8           -- ^ 0xe6, https://eips.ethereum.org/EIPS/eip-8024 ('DUPN' 17 - 235)
-  | SWAPN !Word8          -- ^ 0xe7, https://eips.ethereum.org/EIPS/eip-8024 ('SWAPN' 17 - 235)
-  | EXCHANGE !Word8 !Word8 -- ^ 0xe8, https://eips.ethereum.org/EIPS/eip-8024 ('EXCHANGE' n m, n < m, n + m <= 30)
+  DUPN :: AtLeast 'Amsterdam f => !Word8 -> Opcode' f j  -- ^ 0xe6, https://eips.ethereum.org/EIPS/eip-8024 ('DUPN' 17 - 235)
+  SWAPN :: AtLeast 'Amsterdam f => !Word8 -> Opcode' f j  -- ^ 0xe7, https://eips.ethereum.org/EIPS/eip-8024 ('SWAPN' 17 - 235)
+  EXCHANGE :: AtLeast 'Amsterdam f => !Word8 -> !Word8 -> Opcode' f j  -- ^ 0xe8, https://eips.ethereum.org/EIPS/eip-8024 ('EXCHANGE' n m, n < m, n + m <= 30)
 
   -- f0s: System Operations
-  | CREATE            -- ^ 0xf0
-  | CALL              -- ^ 0xf1
-  | CALLCODE          -- ^ 0xf2
-  | RETURN            -- ^ 0xf3
-  | DELEGATECALL      -- ^ 0xf4, https://eips.ethereum.org/EIPS/eip-7
-  | CREATE2           -- ^ 0xf5, https://eips.ethereum.org/EIPS/eip-1014
-  | STATICCALL        -- ^ 0xfa
-  | REVERT            -- ^ 0xfd, https://eips.ethereum.org/EIPS/eip-140
-  | INVALID           -- ^ 0xfe, https://eips.ethereum.org/EIPS/eip-141
-  | SELFDESTRUCT      -- ^ 0xff, https://eips.ethereum.org/EIPS/eip-6, https://eips.ethereum.org/EIPS/eip-6780, https://eips.ethereum.org/EIPS/eip-8246
-  deriving (Eq, Ord, Functor)
+  CREATE :: Opcode' f j            -- ^ 0xf0
+  CALL :: Opcode' f j              -- ^ 0xf1
+  CALLCODE :: Opcode' f j          -- ^ 0xf2
+  RETURN :: Opcode' f j            -- ^ 0xf3
+  DELEGATECALL :: AtLeast 'Homestead f => Opcode' f j  -- ^ 0xf4, https://eips.ethereum.org/EIPS/eip-7
+  CREATE2 :: Opcode' f j           -- ^ 0xf5, https://eips.ethereum.org/EIPS/eip-1014
+  STATICCALL :: AtLeast 'Byzantium f => Opcode' f j    -- ^ 0xfa
+  REVERT :: AtLeast 'Byzantium f => Opcode' f j        -- ^ 0xfd, https://eips.ethereum.org/EIPS/eip-140
+  INVALID :: Opcode' f j           -- ^ 0xfe, https://eips.ethereum.org/EIPS/eip-141
+  SELFDESTRUCT :: Opcode' f j      -- ^ 0xff, https://eips.ethereum.org/EIPS/eip-6, https://eips.ethereum.org/EIPS/eip-6780, https://eips.ethereum.org/EIPS/eip-8246
 
--- | Convert any @'Opcode'' a@ into an @'Opcode'' ()@.
-concrete :: Opcode' a -> Opcode' ()
+deriving instance Eq j => Eq (Opcode' f j)
+deriving instance Ord j => Ord (Opcode' f j)
+deriving instance Functor (Opcode' f)
+
+-- | Convert any @'Opcode'' f a@ into an @'Opcode'' f ()@.
+concrete :: Opcode' f a -> Opcode' f ()
 concrete = void
 
 -- | Extract the @a@ from a @'JUMP' a@ or a @'JUMPI' a@.
-jumpAnnot :: Opcode' a -> Maybe a
+jumpAnnot :: Opcode' f a -> Maybe a
 jumpAnnot = \case
   JUMP a -> Just a
   JUMPI a -> Just a
   _ -> Nothing
 
 -- | Extract the @a@ from a @'JUMPDEST' a@.
-jumpdestAnnot :: Opcode' a -> Maybe a
+jumpdestAnnot :: Opcode' f a -> Maybe a
 jumpdestAnnot = \case
   JUMPDEST a -> Just a
   _ -> Nothing
@@ -221,7 +300,7 @@ data OpcodeSpec = OpcodeSpec
 --
 -- For 'DUP', 'SWAP' and 'LOG' this depends on the specific variant, and for
 -- 'PUSH' it depends on the size of the constant being pushed.
-opcodeSpec :: Opcode' j -> OpcodeSpec
+opcodeSpec :: Opcode' f j -> OpcodeSpec
 opcodeSpec opcode = case opcode of
   -- 0s: Stop and Arithmetic Operations
   --                   Hex  α δ
@@ -386,7 +465,128 @@ opcodeSpec opcode = case opcode of
   INVALID      -> OpcodeSpec 0xfe 0 0 "invalid" -- α, δ are ∅
   SELFDESTRUCT -> OpcodeSpec 0xff 1 0 "selfdestruct"
 
-instance Show a => Show (Opcode' a) where
+-- | The hard fork that introduced an opcode.
+--
+-- Availability is monotone: an opcode introduced in a fork is available in
+-- every later fork. This is the value-level counterpart of the 'AtLeast'
+-- constraint that gates the constructors, and is exhaustive so that adding
+-- an opcode forces a decision about when it was introduced.
+introducedIn :: Opcode' f j -> Fork
+introducedIn opcode = case opcode of
+  -- Frontier
+  STOP -> Frontier
+  ADD -> Frontier
+  MUL -> Frontier
+  SUB -> Frontier
+  DIV -> Frontier
+  SDIV -> Frontier
+  MOD -> Frontier
+  SMOD -> Frontier
+  ADDMOD -> Frontier
+  MULMOD -> Frontier
+  EXP -> Frontier
+  SIGNEXTEND -> Frontier
+  LT -> Frontier
+  GT -> Frontier
+  SLT -> Frontier
+  SGT -> Frontier
+  EQ -> Frontier
+  ISZERO -> Frontier
+  AND -> Frontier
+  OR -> Frontier
+  XOR -> Frontier
+  NOT -> Frontier
+  BYTE -> Frontier
+  KECCAK256 -> Frontier
+  ADDRESS -> Frontier
+  BALANCE -> Frontier
+  ORIGIN -> Frontier
+  CALLER -> Frontier
+  CALLVALUE -> Frontier
+  CALLDATALOAD -> Frontier
+  CALLDATASIZE -> Frontier
+  CALLDATACOPY -> Frontier
+  CODESIZE -> Frontier
+  CODECOPY -> Frontier
+  GASPRICE -> Frontier
+  EXTCODESIZE -> Frontier
+  EXTCODECOPY -> Frontier
+  BLOCKHASH -> Frontier
+  COINBASE -> Frontier
+  TIMESTAMP -> Frontier
+  NUMBER -> Frontier
+  PREVRANDAO -> Frontier
+  GASLIMIT -> Frontier
+  POP -> Frontier
+  MLOAD -> Frontier
+  MSTORE -> Frontier
+  MSTORE8 -> Frontier
+  SLOAD -> Frontier
+  SSTORE -> Frontier
+  JUMP _ -> Frontier
+  JUMPI _ -> Frontier
+  PC -> Frontier
+  MSIZE -> Frontier
+  GAS -> Frontier
+  JUMPDEST _ -> Frontier
+  PUSH _ -> Frontier
+  DUP _ -> Frontier
+  SWAP _ -> Frontier
+  LOG _ -> Frontier
+  CREATE -> Frontier
+  CALL -> Frontier
+  CALLCODE -> Frontier
+  RETURN -> Frontier
+  CREATE2 -> Frontier
+  INVALID -> Frontier
+  SELFDESTRUCT -> Frontier
+
+  -- Homestead
+  DELEGATECALL -> Homestead
+
+  -- Byzantium
+  RETURNDATASIZE -> Byzantium
+  RETURNDATACOPY -> Byzantium
+  STATICCALL -> Byzantium
+  REVERT -> Byzantium
+
+  -- Constantinople
+  SHL -> Constantinople
+  SHR -> Constantinople
+  SAR -> Constantinople
+  EXTCODEHASH -> Constantinople
+
+  -- Istanbul
+  CHAINID -> Istanbul
+  SELFBALANCE -> Istanbul
+
+  -- London
+  BASEFEE -> London
+
+  -- Shanghai
+  PUSH0 -> Shanghai
+
+  -- Cancun
+  TLOAD -> Cancun
+  TSTORE -> Cancun
+  MCOPY -> Cancun
+  BLOBHASH -> Cancun
+  BLOBBASEFEE -> Cancun
+
+  -- Osaka
+  CLZ -> Osaka
+
+  -- Amsterdam
+  SLOTNUM -> Amsterdam
+  DUPN _ -> Amsterdam
+  SWAPN _ -> Amsterdam
+  EXCHANGE _ _ -> Amsterdam
+
+-- | Whether an opcode is available at a given fork.
+availableIn :: Fork -> Opcode' f j -> Bool
+availableIn fork = (<= fork) . introducedIn
+
+instance Show a => Show (Opcode' f a) where
   show (PUSH n) = "PUSH " <> show n
   show (DUPN n) = "DUPN " <> show n
   show (SWAPN n) = "SWAPN " <> show n
@@ -445,7 +645,7 @@ decodePair x =
 
 -- | Whether a byte is a valid immediate for 'DUPN' and 'SWAPN'. The bytes
 -- 0x5b--0x7f are invalid instructions: 0x5b is 'JUMPDEST' and 0x60--0x7f are
--- 'PUSH1'--'PUSH32', so masking them from these opcodes' immediates keeps
+-- PUSH1--PUSH32, so masking them from these opcodes' immediates keeps
 -- 'JUMPDEST' analysis unchanged (see EIP-8024).
 validSingle :: Word8 -> Bool
 validSingle x = x <= 90 || x >= 128
@@ -459,153 +659,163 @@ validPair x = x <= 81 || x >= 128
 -- | Provide both 'SHA3' and 'KECCAK256' patterns for backwards-compatibility
 -- 
 -- Note that 'KECCAK256' replaces 'SHA3' because it is more precise.
-pattern SHA3 :: forall j. Opcode' j
+pattern SHA3 :: forall f j. Opcode' f j
 pattern SHA3 = KECCAK256
 
 -- | Use 'DUP1' instead of @'DUP' 'Ord16_1'@.
-pattern DUP1 :: forall j. Opcode' j
+pattern DUP1 :: forall f j. Opcode' f j
 pattern DUP1 = DUP Ord16_1
 
 -- | Use 'DUP2' instead of @'DUP' 'Ord16_2'@.
-pattern DUP2 :: forall j. Opcode' j
+pattern DUP2 :: forall f j. Opcode' f j
 pattern DUP2 = DUP Ord16_2
 
 -- | Use 'DUP3' instead of @'DUP' 'Ord16_3'@.
-pattern DUP3 :: forall j. Opcode' j
+pattern DUP3 :: forall f j. Opcode' f j
 pattern DUP3 = DUP Ord16_3
 
 -- | Use 'DUP4' instead of @'DUP' 'Ord16_4'@.
-pattern DUP4 :: forall j. Opcode' j
+pattern DUP4 :: forall f j. Opcode' f j
 pattern DUP4 = DUP Ord16_4
 
 -- | Use 'DUP5' instead of @'DUP' 'Ord16_5'@.
-pattern DUP5 :: forall j. Opcode' j
+pattern DUP5 :: forall f j. Opcode' f j
 pattern DUP5 = DUP Ord16_5
 
 -- | Use 'DUP6' instead of @'DUP' 'Ord16_6'@.
-pattern DUP6 :: forall j. Opcode' j
+pattern DUP6 :: forall f j. Opcode' f j
 pattern DUP6 = DUP Ord16_6
 
 -- | Use 'DUP7' instead of @'DUP' 'Ord16_7'@.
-pattern DUP7 :: forall j. Opcode' j
+pattern DUP7 :: forall f j. Opcode' f j
 pattern DUP7 = DUP Ord16_7
 
 -- | Use 'DUP8' instead of @'DUP' 'Ord16_8'@.
-pattern DUP8 :: forall j. Opcode' j
+pattern DUP8 :: forall f j. Opcode' f j
 pattern DUP8 = DUP Ord16_8
 
 -- | Use 'DUP9' instead of @'DUP' 'Ord16_9'@.
-pattern DUP9 :: forall j. Opcode' j
+pattern DUP9 :: forall f j. Opcode' f j
 pattern DUP9 = DUP Ord16_9
 
 -- | Use 'DUP10' instead of @'DUP' 'Ord16_10'@.
-pattern DUP10 :: forall j. Opcode' j
+pattern DUP10 :: forall f j. Opcode' f j
 pattern DUP10 = DUP Ord16_10
 
 -- | Use 'DUP11' instead of @'DUP' 'Ord16_11'@.
-pattern DUP11 :: forall j. Opcode' j
+pattern DUP11 :: forall f j. Opcode' f j
 pattern DUP11 = DUP Ord16_11
 
 -- | Use 'DUP12' instead of @'DUP' 'Ord16_12'@.
-pattern DUP12 :: forall j. Opcode' j
+pattern DUP12 :: forall f j. Opcode' f j
 pattern DUP12 = DUP Ord16_12
 
 -- | Use 'DUP13' instead of @'DUP' 'Ord16_13'@.
-pattern DUP13 :: forall j. Opcode' j
+pattern DUP13 :: forall f j. Opcode' f j
 pattern DUP13 = DUP Ord16_13
 
 -- | Use 'DUP14' instead of @'DUP' 'Ord16_14'@.
-pattern DUP14 :: forall j. Opcode' j
+pattern DUP14 :: forall f j. Opcode' f j
 pattern DUP14 = DUP Ord16_14
 
 -- | Use 'DUP15' instead of @'DUP' 'Ord16_15'@.
-pattern DUP15 :: forall j. Opcode' j
+pattern DUP15 :: forall f j. Opcode' f j
 pattern DUP15 = DUP Ord16_15
 
 -- | Use 'DUP16' instead of @'DUP' 'Ord16_16'@.
-pattern DUP16 :: forall j. Opcode' j
+pattern DUP16 :: forall f j. Opcode' f j
 pattern DUP16 = DUP Ord16_16
 
 -- | Use 'SWAP1' instead of @'SWAP' 'Ord16_1'@, etc.
-pattern SWAP1 :: forall j. Opcode' j
+pattern SWAP1 :: forall f j. Opcode' f j
 pattern SWAP1 = SWAP Ord16_1
 
 -- | Use 'SWAP2' instead of @'SWAP' 'Ord16_2'@, etc.
-pattern SWAP2 :: forall j. Opcode' j
+pattern SWAP2 :: forall f j. Opcode' f j
 pattern SWAP2 = SWAP Ord16_2
 
 -- | Use 'SWAP3' instead of @'SWAP' 'Ord16_3'@, etc.
-pattern SWAP3 :: forall j. Opcode' j
+pattern SWAP3 :: forall f j. Opcode' f j
 pattern SWAP3 = SWAP Ord16_3
 
 -- | Use 'SWAP4' instead of @'SWAP' 'Ord16_4'@, etc.
-pattern SWAP4 :: forall j. Opcode' j
+pattern SWAP4 :: forall f j. Opcode' f j
 pattern SWAP4 = SWAP Ord16_4
 
 -- | Use 'SWAP5' instead of @'SWAP' 'Ord16_5'@, etc.
-pattern SWAP5 :: forall j. Opcode' j
+pattern SWAP5 :: forall f j. Opcode' f j
 pattern SWAP5 = SWAP Ord16_5
 
 -- | Use 'SWAP6' instead of @'SWAP' 'Ord16_6'@, etc.
-pattern SWAP6 :: forall j. Opcode' j
+pattern SWAP6 :: forall f j. Opcode' f j
 pattern SWAP6 = SWAP Ord16_6
 
 -- | Use 'SWAP7' instead of @'SWAP' 'Ord16_7'@, etc.
-pattern SWAP7 :: forall j. Opcode' j
+pattern SWAP7 :: forall f j. Opcode' f j
 pattern SWAP7 = SWAP Ord16_7
 
 -- | Use 'SWAP8' instead of @'SWAP' 'Ord16_8'@, etc.
-pattern SWAP8 :: forall j. Opcode' j
+pattern SWAP8 :: forall f j. Opcode' f j
 pattern SWAP8 = SWAP Ord16_8
 
 -- | Use 'SWAP9' instead of @'SWAP' 'Ord16_9'@, etc.
-pattern SWAP9 :: forall j. Opcode' j
+pattern SWAP9 :: forall f j. Opcode' f j
 pattern SWAP9 = SWAP Ord16_9
 
 -- | Use 'SWAP10' instead of @'SWAP' 'Ord16_10'@, etc.
-pattern SWAP10 :: forall j. Opcode' j
+pattern SWAP10 :: forall f j. Opcode' f j
 pattern SWAP10 = SWAP Ord16_10
 
 -- | Use 'SWAP11' instead of @'SWAP' 'Ord16_11'@, etc.
-pattern SWAP11 :: forall j. Opcode' j
+pattern SWAP11 :: forall f j. Opcode' f j
 pattern SWAP11 = SWAP Ord16_11
 
 -- | Use 'SWAP12' instead of @'SWAP' 'Ord16_12'@, etc.
-pattern SWAP12 :: forall j. Opcode' j
+pattern SWAP12 :: forall f j. Opcode' f j
 pattern SWAP12 = SWAP Ord16_12
 
 -- | Use 'SWAP13' instead of @'SWAP' 'Ord16_13'@, etc.
-pattern SWAP13 :: forall j. Opcode' j
+pattern SWAP13 :: forall f j. Opcode' f j
 pattern SWAP13 = SWAP Ord16_13
 
 -- | Use 'SWAP14' instead of @'SWAP' 'Ord16_14'@, etc.
-pattern SWAP14 :: forall j. Opcode' j
+pattern SWAP14 :: forall f j. Opcode' f j
 pattern SWAP14 = SWAP Ord16_14
 
 -- | Use 'SWAP15' instead of @'SWAP' 'Ord16_15'@, etc.
-pattern SWAP15 :: forall j. Opcode' j
+pattern SWAP15 :: forall f j. Opcode' f j
 pattern SWAP15 = SWAP Ord16_15
 
 -- | Use 'SWAP16' instead of @'SWAP' 'Ord16_16'@, etc.
-pattern SWAP16 :: forall j. Opcode' j
+pattern SWAP16 :: forall f j. Opcode' f j
 pattern SWAP16 = SWAP Ord16_16
 
 -- | Use 'LOG0' instead of @'LOG' 'Ord5_0'@.
-pattern LOG0 :: forall j. Opcode' j
+pattern LOG0 :: forall f j. Opcode' f j
 pattern LOG0 = LOG Ord5_0
 
 -- | Use 'LOG1' instead of @'LOG' 'Ord5_1'@.
-pattern LOG1 :: forall j. Opcode' j
+pattern LOG1 :: forall f j. Opcode' f j
 pattern LOG1 = LOG Ord5_1
 
 -- | Use 'LOG2' instead of @'LOG' 'Ord5_2'@.
-pattern LOG2 :: forall j. Opcode' j
+pattern LOG2 :: forall f j. Opcode' f j
 pattern LOG2 = LOG Ord5_2
 
 -- | Use 'LOG3' instead of @'LOG' 'Ord5_3'@.
-pattern LOG3 :: forall j. Opcode' j
+pattern LOG3 :: forall f j. Opcode' f j
 pattern LOG3 = LOG Ord5_3
 
 -- | Use 'LOG4' instead of @'LOG' 'Ord5_4'@.
-pattern LOG4 :: forall j. Opcode' j
+pattern LOG4 :: forall f j. Opcode' f j
 pattern LOG4 = LOG Ord5_4
+
+-- | Use 'PREVRANDAO' instead of @'DIFFICULTY'@: the opcode was renamed in
+-- Paris (EIP-4399), but both names are available in every fork.
+pattern DIFFICULTY :: forall f j. Opcode' f j
+pattern DIFFICULTY = PREVRANDAO
+
+-- | Use 'SELFDESTRUCT' instead of @'SUICIDE'@: the opcode was renamed in
+-- 2016 (EIP-6), but both names are available in every fork.
+pattern SUICIDE :: forall f j. Opcode' f j
+pattern SUICIDE = SELFDESTRUCT

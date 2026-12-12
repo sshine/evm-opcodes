@@ -1,3 +1,4 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE PatternSynonyms #-}
 
 -- |
@@ -8,7 +9,9 @@
 --
 -- This module exposes the 'Opcode' type for expressing Ethereum VM opcodes
 -- as extracted from the Ethereum Yellow Paper with amendments from various
--- EIPs. The Yellow Paper is available at:
+-- EIPs. The type is parameterised by the targeted hard fork, so an opcode
+-- that a fork does not have cannot be constructed. The Yellow Paper is
+-- available at:
 --
 -- https://ethereum.github.io/yellowpaper/paper.pdf
 --
@@ -24,6 +27,13 @@ module EVM.Opcode
   , Opcode'(..)
   , OpcodeSpec(..)
   , opcodeSpec
+
+    -- * Hard forks
+  , Fork(..)
+  , AtLeast
+  , introducedIn
+  , availableIn
+  , validateFork
 
     -- ** Pseudo-instructions and helper functions
   , jump
@@ -105,6 +115,9 @@ module EVM.Opcode
   , pattern LOG2
   , pattern LOG3
   , pattern LOG4
+  , pattern SHA3
+  , pattern DIFFICULTY
+  , pattern SUICIDE
   )
 where
 
@@ -123,19 +136,20 @@ import EVM.Opcode.Internal
 import Text.Printf (printf)
 import Prelude hiding (EQ, GT, LT)
 
--- | An 'Opcode' is a plain, parameterless Ethereum VM Opcode.
-type Opcode = Opcode' ()
+-- | An 'Opcode' is a plain, parameterless Ethereum VM Opcode available in
+-- fork @f@.
+type Opcode f = Opcode' f ()
 
 -- | 'jump' is a plain parameterless 'Opcode'.
-jump :: Opcode
+jump :: Opcode f
 jump = JUMP ()
 
 -- | 'jumpi' is a plain parameterless 'Opcode'.
-jumpi :: Opcode
+jumpi :: Opcode f
 jumpi = JUMPI ()
 
 -- | 'jumpdest' is a plain parameterless 'Opcode'.
-jumpdest :: Opcode
+jumpdest :: Opcode f
 jumpdest = JUMPDEST ()
 
 -- | Determine if a byte represents a 'DUP' opcode ('DUP1' -- 'DUP16').
@@ -167,25 +181,25 @@ isEXCHANGE :: Word8 -> ByteString -> Bool
 isEXCHANGE b bs = isJust (readEXCHANGE b bs)
 
 -- | Read a 'DUP' opcode ('DUP1' -- 'DUP16') safely.
-readDUP :: Word8 -> Maybe Opcode
+readDUP :: Word8 -> Maybe (Opcode 'Amsterdam)
 readDUP b = do
   guard (b >= 0x80 && b <= 0x8f)
   pure (DUP (fromWord8 (b - 0x80)))
 
 -- | Read a 'SWAP' opcode ('SWAP1' -- 'SWAP16') safely.
-readSWAP :: Word8 -> Maybe Opcode
+readSWAP :: Word8 -> Maybe (Opcode 'Amsterdam)
 readSWAP b = do
   guard (b >= 0x90 && b <= 0x9f)
   pure (SWAP (fromWord8 (b - 0x90)))
 
 -- | Read a 'LOG' opcode ('LOG1' -- 'LOG4') safely.
-readLOG :: Word8 -> Maybe Opcode
+readLOG :: Word8 -> Maybe (Opcode 'Amsterdam)
 readLOG b = do
   guard (b >= 0xa0 && b <= 0xa4)
   pure (LOG (fromWord8 (b - 0xa0)))
 
 -- | Read a 'PUSH' opcode safely.
-readPUSH :: Word8 -> ByteString -> Maybe Opcode
+readPUSH :: Word8 -> ByteString -> Maybe (Opcode 'Amsterdam)
 readPUSH b bs = do
   guard (b >= 0x60 && b <= 0x7f)
   let n = fromIntegral (b - 0x60 + 1)
@@ -196,7 +210,7 @@ readPUSH b bs = do
 -- code reads as 0 beyond its end. Immediates in the range 0x5b--0x7f are
 -- invalid instructions and do not decode
 -- (see <https://eips.ethereum.org/EIPS/eip-8024>).
-readDUPN :: Word8 -> ByteString -> Maybe Opcode
+readDUPN :: Word8 -> ByteString -> Maybe (Opcode 'Amsterdam)
 readDUPN b bs = do
   guard (b == 0xe6)
   let x = immediateByte bs
@@ -205,7 +219,7 @@ readDUPN b bs = do
 
 -- | Read a 'SWAPN' opcode (0xe7) safely, reading its 1-byte immediate
 -- operand from @bs@; see 'readDUPN'.
-readSWAPN :: Word8 -> ByteString -> Maybe Opcode
+readSWAPN :: Word8 -> ByteString -> Maybe (Opcode 'Amsterdam)
 readSWAPN b bs = do
   guard (b == 0xe7)
   let x = immediateByte bs
@@ -214,7 +228,7 @@ readSWAPN b bs = do
 
 -- | Read an 'EXCHANGE' opcode (0xe8) safely, reading its 1-byte immediate
 -- operand from @bs@; see 'readDUPN'.
-readEXCHANGE :: Word8 -> ByteString -> Maybe Opcode
+readEXCHANGE :: Word8 -> ByteString -> Maybe (Opcode 'Amsterdam)
 readEXCHANGE b bs = do
   guard (b == 0xe8)
   let x = immediateByte bs
@@ -229,7 +243,7 @@ immediateByte = maybe 0 fst . BS.uncons
 
 -- | Parse an 'Opcode' from a 'Word8'. In case of 'PUSH' instructions, read the
 -- constant being pushed from a subsequent 'ByteString'.
-readOp :: Word8 -> ByteString -> Maybe Opcode
+readOp :: Word8 -> ByteString -> Maybe (Opcode 'Amsterdam)
 readOp word bs
     = readDUP word
   <|> readSWAP word
@@ -361,7 +375,7 @@ word256 = eitherToMaybe . getWord256 . padLeft 32
     eitherToMaybe = either (const Nothing) pure
 
 -- | Show 'Opcode' as 'Text'.
-opcodeText :: Opcode -> Text
+opcodeText :: Opcode' f j -> Text
 opcodeText = opcodeName . opcodeSpec
 
 -- | Calculate the size in bytes of an encoded opcode. The 'Opcode's that
@@ -369,7 +383,7 @@ opcodeText = opcodeName . opcodeSpec
 -- are trivially determined for only 'Opcode' with unlabelled jumps, since
 -- we cannot know e.g. where the label of a 'EVM.Opcode.LabelledOpcode'
 -- points to before code generation has completed.
-opcodeSize :: Num i => Opcode -> i
+opcodeSize :: Num i => Opcode' f j -> i
 opcodeSize (PUSH n) = List.genericLength . uncurry (:) $ push' n
 opcodeSize DUPN{} = 2
 opcodeSize SWAPN{} = 2
@@ -377,19 +391,36 @@ opcodeSize EXCHANGE{} = 2
 opcodeSize _opcode = 1
 
 -- | Convert a @['Opcode']@ to a string of ASCII hexadecimals.
-toHex :: IsString s => [Opcode] -> s
+toHex :: IsString s => [Opcode f] -> s
 toHex = fromString . List.concatMap (printf "%02x") . List.concatMap toBytes
 
 -- | Convert a @['Opcode']@ to bytecode.
-pack :: [Opcode] -> ByteString
+pack :: [Opcode f] -> ByteString
 pack = BS.pack . List.concatMap toBytes
 
 -- | Convert an @'Opcode'@ to a @['Word8']@.
 --
 -- To convert many 'Opcode's to bytecode, use 'pack'.
-toBytes :: Opcode -> [Word8]
+toBytes :: Opcode' f j -> [Word8]
 toBytes (PUSH n) = uncurry (:) (push' n)
 toBytes (DUPN n) = [0xe6, encodeSingle n]
 toBytes (SWAPN n) = [0xe7, encodeSingle n]
 toBytes (EXCHANGE n m) = [0xe8, encodePair n m]
 toBytes opcode = [ opcodeEncoding (opcodeSpec opcode) ]
+
+-- | Check that every opcode in a program is available at a given fork.
+--
+-- Parsing yields 'Amsterdam'-typed opcodes; this is the check that a program
+-- uses only opcodes that the targeted fork has. Each violation is reported
+-- as the opcode's index in the program and the fork that introduced it.
+validateFork :: Fork -> [Opcode' f j] -> Either [(Int, Fork)] ()
+validateFork fork opcodes =
+  case violations of
+    [] -> Right ()
+    _ -> Left violations
+ where
+  violations =
+    [ (i, introducedIn opcode)
+    | (i, opcode) <- zip [0 ..] opcodes
+    , not (availableIn fork opcode)
+    ]

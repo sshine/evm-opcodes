@@ -1,3 +1,4 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE ViewPatterns #-}
 
 -- |
@@ -28,7 +29,7 @@ import qualified Data.Map as Map
 import Data.Maybe (mapMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
-import EVM.Opcode (Opcode' (..), concrete, jumpAnnot, jumpdest, jumpdestAnnot, opcodeSize)
+import EVM.Opcode (Fork (..), Opcode, Opcode' (..), concrete, jumpAnnot, jumpdest, jumpdestAnnot, opcodeSize)
 import EVM.Opcode.Positional (Position, PositionalOpcode, jumpSize)
 import EVM.Opcode.Traversal (OpcodeMapper (..), mapOpcodeM)
 
@@ -40,7 +41,7 @@ type Label = Text
 -- In particular, @'JUMP' "name"@, @'JUMPI' "name"@ and @'JUMPDEST' "name"@.
 --
 -- All other opcodes remain the same.
-type LabelledOpcode = Opcode' Label
+type LabelledOpcode f = Opcode' f Label
 
 -- | Translation of 'LabelledOpcode's into 'PositionalOpcode's may fail if
 -- a jump is made to a non-occurring 'JUMPDEST' or a 'JUMPDEST' occurs twice.
@@ -59,7 +60,7 @@ data TranslateError = TranslateError
 -- For example, if jumping to the 'JUMPDEST' on the 256th position in a
 -- @['LabelledOpcode']@, this requires a @PUSH2@ instruction which uses an
 -- additional byte, which pushes the 'JUMPDEST' one byte ahead.
-translate :: [LabelledOpcode] -> Either TranslateError [PositionalOpcode]
+translate :: [LabelledOpcode f] -> Either TranslateError [PositionalOpcode f]
 translate opcodes = do
   labelMap <- labelPositions opcodes
   traverse (replaceLabel labelMap) opcodes
@@ -83,7 +84,7 @@ translate opcodes = do
 
 -- | Extract a @'Map' 'Label' 'Position'@ that describes where each 'JUMPDEST'
 -- is located, taking into account the sizes of all prior opcodes.
-labelPositions :: [LabelledOpcode] -> Either TranslateError (Map Label Position)
+labelPositions :: [LabelledOpcode f] -> Either TranslateError (Map Label Position)
 labelPositions opcodes
   | null wildJumps && null duplicateDests = Right (fixpoint opcodes)
   | otherwise = Left (TranslateError wildJumps duplicateDests)
@@ -111,7 +112,7 @@ labelPositions opcodes
 -- Do this by keeping track of the current position.
 --
 -- This function may not terminate for all inputs!
-fixpoint :: [LabelledOpcode] -> Map Label Position
+fixpoint :: [LabelledOpcode f] -> Map Label Position
 fixpoint opcodes = flip fix Map.empty $ \go labelMap ->
   case step labelMap opcodes of
     (True, _, labelMap') -> labelMap'
@@ -122,13 +123,13 @@ fixpoint opcodes = flip fix Map.empty $ \go labelMap ->
 -- positions otherwise.
 step
   :: Map Label Position
-  -> [LabelledOpcode]
+  -> [LabelledOpcode f]
   -> (Bool, Position, Map Label Position)
 step labelMap = foldl' align (True, 0, labelMap)
 
 align
   :: (Bool, Position, Map Label Position)
-  -> LabelledOpcode
+  -> LabelledOpcode f
   -> (Bool, Position, Map Label Position)
 -- When encountering a 'JUMPDEST' that was either not seen before, or was seen
 -- at another offset, it hasn't been aligned. In that case, update the 'Map'
@@ -136,7 +137,7 @@ align
 align (done, currentBytePos, labelMap) (JUMPDEST label) =
   let aligned = Map.lookup label labelMap == Just currentBytePos
    in ( done && aligned
-      , currentBytePos + opcodeSize jumpdest
+      , currentBytePos + opcodeSize (jumpdest :: Opcode 'Frontier)
       , Map.insert label currentBytePos labelMap
       )
 -- When encountering a 'JUMP' or a 'JUMPI', check if the destination 'JUMPDEST'

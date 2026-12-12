@@ -15,13 +15,14 @@ two sibling packages that mirror each other and are released in lockstep:
 The remainder of this document describes the Haskell library; the Rust crate is
 a faithful port with the same API.
 
-The library has one parameterised type, `Opcode' j` where `j` is the annotation
-for the jump-related instructions `JUMP`, `JUMPI` and `JUMPDEST`, and it has
-three concrete variants:
+The library has one parameterised type, `Opcode' f j`, where `f` is the
+targeted hard fork (e.g. `Osaka`) and `j` is the annotation for the
+jump-related instructions `JUMP`, `JUMPI` and `JUMPDEST`, and it has three
+concrete variants:
 
-- `type Opcode = Opcode' ()`
-- `type PositionalOpcode = Opcode' Word`
-- `type LabelledOpcode = Opcode' Text`
+- `type Opcode f = Opcode' f ()`
+- `type PositionalOpcode f = Opcode' f Word`
+- `type LabelledOpcode f = Opcode' f Text`
 
 The library has a fixpoint algorithm that translates labelled jumps into
 positional jumps, and it has another function that translates those positional
@@ -33,6 +34,23 @@ on the constant that is pushed, hence the need for fixpoint iteration.
 When pushing a constant to the stack, EVM uses `push0`, `push1`, `push2`, ...,
 `push32` where the number 0-32 refers to how many bytes the constant occupies.
 Instead of having 32 unique push commands, this library has a single `PUSH !Word256` constructor that serializes to the right `push1`, `push2`, etc.
+
+## Targeting a hard fork
+
+The `f` parameter is the hard fork you target; opcodes introduced after
+Frontier carry an `AtLeast` constraint, so they cannot be constructed for a
+fork that predates them (enable `DataKinds` to name forks):
+
+```haskell
+λ> :set -XDataKinds
+λ> CLZ :: Opcode Osaka     -- ok: CLZ arrived in Osaka
+λ> CLZ :: Opcode Cancun    -- error: introduced in Osaka, but target is Cancun
+```
+
+`readOp` parses at the newest fork the library knows, `Amsterdam`;
+`validateFork` checks a program against another fork. Renamed opcodes stay
+available under both names (`SHA3`/`KECCAK256`, `DIFFICULTY`/`PREVRANDAO`,
+`SUICIDE`/`SELFDESTRUCT`).
 
 ## Opcodes with immediate operands
 
@@ -68,7 +86,7 @@ Since EVM is stack-based, let's put `x` on the stack.
 λ> import EVM.Opcode.Labelled as L
 λ> import EVM.Opcode.Positional as P
 
-λ> let opcodes = [PUSH 1,JUMPDEST "loop",DUP1,ISZERO,JUMPI "end",PUSH 2,MUL,JUMP "loop",JUMPDEST "end"]
+λ> let opcodes = [PUSH 1,JUMPDEST "loop",DUP1,ISZERO,JUMPI "end",PUSH 2,MUL,JUMP "loop",JUMPDEST "end"] :: [LabelledOpcode Amsterdam]
 
 λ> L.translate opcodes
 Right [PUSH 1,JUMPDEST 2,DUP1,ISZERO,JUMPI 14,PUSH 2,MUL,JUMP 2,JUMPDEST 14]
@@ -111,7 +129,7 @@ which can be represented with the following `LabelledOpcode`:
 λ> import EVM.Opcode.Labelled as L
 λ> import EVM.Opcode.Positional as P
 
-λ> let opcodes = [JUMP "skip"] <> replicate 252 STOP <> [JUMPDEST "skip"]
+λ> let opcodes = [JUMP "skip"] <> replicate 252 STOP <> [JUMPDEST "skip"] :: [LabelledOpcode Amsterdam]
 λ> fmap (fmap opcodeText . P.translate) (L.translate opcodes)
 Right ["push1 255","jump","stop","stop","stop",...,"jumpdest"]
 ```
@@ -119,16 +137,16 @@ Right ["push1 255","jump","stop","stop","stop",...,"jumpdest"]
 Note especially the byte size of a `PUSH 255` vs. a `PUSH 256`:
 
 ```haskell
-λ> opcodeSize (PUSH 255)
+λ> opcodeSize (PUSH 255 :: Opcode Amsterdam)
 2
-λ> opcodeSize (PUSH 256)
+λ> opcodeSize (PUSH 256 :: Opcode Amsterdam)
 3
 ```
 
 Then add another one-byte opcode between the `jump` and the `jumpdest`:
 
 ```haskell
-λ> let opcodes = [JUMP "skip"] <> replicate 253 STOP <> [JUMPDEST "skip"]
+λ> let opcodes = [JUMP "skip"] <> replicate 253 STOP <> [JUMPDEST "skip"] :: [LabelledOpcode Amsterdam]
 λ> fmap (fmap opcodeText . P.translate) (L.translate opcodes)
 Right ["push2 257","jump","stop","stop","stop",...,"jumpdest"]
 ```
@@ -144,7 +162,7 @@ boundary the same way, it is unlikely to have EVM bytecode of more than a few
 kilobytes at present time.
 
 ```haskell
-λ> let opcodes = [JUMP "skip"] <> replicate 65532 STOP <> [JUMPDEST "skip"]
+λ> let opcodes = [JUMP "skip"] <> replicate 65532 STOP <> [JUMPDEST "skip"] :: [LabelledOpcode Amsterdam]
 λ> fmap (fmap opcodeText . P.translate) (L.translate opcodes)
 Right ["push3 65537","jump","stop","stop","stop",...,"jumpdest"]
 ```

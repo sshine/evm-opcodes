@@ -1,3 +1,4 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module OpcodeTest where
@@ -26,10 +27,34 @@ import EVM.Opcode.Positional as P
 
 import OpcodeGenerators
 
+-- | The test suite exercises the full opcode set, so it targets ''Amsterdam'.
+translateL :: [LabelledOpcode 'Amsterdam] -> Either TranslateError [PositionalOpcode 'Amsterdam]
+translateL = L.translate
+
+-- | 'toHex' at a fixed fork.
+hexOf :: [Opcode 'Amsterdam] -> String
+hexOf = toHex
+
+-- | 'opcodeSize' at a fixed fork.
+sizeOf :: Opcode 'Amsterdam -> Int
+sizeOf = opcodeSize
+
+-- | 'introducedIn' pinned to the latest fork, for use with literals.
+forkOf :: Opcode 'Amsterdam -> Fork
+forkOf = introducedIn
+
+-- | 'availableIn' pinned to the latest fork, for use with literals.
+availableAt :: Fork -> Opcode 'Amsterdam -> Bool
+availableAt = availableIn
+
+-- | 'validateFork' pinned to the latest fork, for use with literals.
+validateFor :: Fork -> [Opcode 'Amsterdam] -> Either [(Int, Fork)] ()
+validateFor = validateFork
+
 -- Property: Jump-free non-PUSH opcodes have size 1.
 hprop_opcodeSize_1 :: Property
 hprop_opcodeSize_1 = property $ do
-  opcode <- forAll genOpcode'1
+  opcode <- forAll (genOpcode'1 :: Gen (Opcode 'Amsterdam))
   opcodeSize opcode === 1
 
 -- Property: When n is 0-31, PUSH opcodes have size n + 2.
@@ -41,7 +66,7 @@ hprop_opcodeSize_PUSH = property $ do
 hprop_opcodeText_for_PUSH_matches :: Property
 hprop_opcodeText_for_PUSH_matches = property $ do
   (n, k) <- forAll genWord256'
-  let text = opcodeText (PUSH k)
+  let text = opcodeText (PUSH k :: Opcode 'Amsterdam)
       exp = "push" <> Text.pack (show (n + 1))
       got = Text.takeWhile (not . isSpace) text
   got === exp
@@ -106,40 +131,40 @@ spec_EVM_Opcode_Labelled :: Spec
 spec_EVM_Opcode_Labelled = do
   describe "translate" $ do
     it "handles empty lists" $
-      L.translate [] `shouldBe` Right []
+      translateL [] `shouldBe` Right []
 
     it "handles instructions without jumps" $ do
-      L.translate [STOP] `shouldBe` Right [STOP]
-      L.translate [PUSH 2, PUSH 2, ADD] `shouldBe` Right [PUSH 2, PUSH 2, ADD]
+      translateL [STOP] `shouldBe` Right [STOP]
+      translateL [PUSH 2, PUSH 2, ADD] `shouldBe` Right [PUSH 2, PUSH 2, ADD]
 
     it "handles empty labels" $
-      L.translate [JUMP "", JUMPDEST ""] `shouldBe` Right [JUMP 3, JUMPDEST 3]
+      translateL [JUMP "", JUMPDEST ""] `shouldBe` Right [JUMP 3, JUMPDEST 3]
 
     it "handles jumpdests with no pointers to it" $
-      L.translate [JUMPDEST "foo"] `shouldBe` Right [JUMPDEST 0]
+      translateL [JUMPDEST "foo"] `shouldBe` Right [JUMPDEST 0]
 
     it "fails on jumps without destinations" $ do
-      L.translate [JUMP "off"] `shouldMissErr` ["off"]
-      L.translate [JUMPI "off"] `shouldMissErr` ["off"]
-      L.translate [JUMP "a", JUMPI "b"] `shouldMissErr` ["a", "b"]
+      translateL [JUMP "off"] `shouldMissErr` ["off"]
+      translateL [JUMPI "off"] `shouldMissErr` ["off"]
+      translateL [JUMP "a", JUMPI "b"] `shouldMissErr` ["a", "b"]
 
       for_ (permutations [JUMP "a", JUMPDEST "a", JUMP "b"]) $
-        \instructions -> L.translate instructions `shouldMissErr` ["b"]
+        \instructions -> translateL instructions `shouldMissErr` ["b"]
 
     it "fails on single duplicate destination" $
-      L.translate [JUMPDEST "foo", JUMPDEST "foo"] `shouldDupErr` ["foo"]
+      translateL [JUMPDEST "foo", JUMPDEST "foo"] `shouldDupErr` ["foo"]
 
     it "fails on duplicate destination in presence of non-duplicate destination" $
       for_ (permutations [JUMPDEST "foo", JUMPDEST "foo", JUMPDEST "bar"]) $
-        \instructions -> L.translate instructions `shouldDupErr` ["foo"]
+        \instructions -> translateL instructions `shouldDupErr` ["foo"]
 
     it "fails on multiple duplicate destinations" $
       let instructions = [JUMPDEST "foo", JUMPDEST "bar", JUMPDEST "foo", JUMPDEST "bar"]
-       in L.translate instructions `shouldDupErr` ["bar", "foo"]
+       in translateL instructions `shouldDupErr` ["bar", "foo"]
 
     it "fails and reports both jumps without destinations and duplicate destinations" $
       let instructions = [JUMP "foo", JUMPDEST "bar", JUMPDEST "bar"]
-       in L.translate instructions `shouldBe` Left (TranslateError ["foo"] ["bar"])
+       in translateL instructions `shouldBe` Left (TranslateError ["foo"] ["bar"])
 
     it "fails and reports multiple jumps without destination and multiple duplicate destinations" $
       let instructions =
@@ -157,7 +182,7 @@ spec_EVM_Opcode_Labelled = do
             ]
           wildJumps = ["a", "b", "c", "d"]
           duplicateDests = ["x", "y"]
-       in L.translate instructions `shouldBe` Left (TranslateError wildJumps duplicateDests)
+       in translateL instructions `shouldBe` Left (TranslateError wildJumps duplicateDests)
 
 spec_Show_for_Opcode :: Spec
 spec_Show_for_Opcode =
@@ -284,7 +309,7 @@ spec_Show_for_Opcode =
     it "shows INVALID" $ show' INVALID `shouldBe` "INVALID"
     it "shows SELFDESTRUCT" $ show' SELFDESTRUCT `shouldBe` "SELFDESTRUCT"
  where
-  show' :: Opcode -> String
+  show' :: Opcode 'Amsterdam -> String
   show' = show
 
 shouldMissErr :: (Show b, Eq b) => Either TranslateError b -> [Label] -> Expectation
@@ -299,24 +324,24 @@ spec_EVM_Opcode_e0s :: Spec
 spec_EVM_Opcode_e0s =
   describe "EIP-8024 assembly and disassembly" $ do
     it "assembles e680 as DUPN 17" $
-      toHex [DUPN 17] `shouldBe` ("e680" :: String)
+      hexOf [DUPN 17] `shouldBe` "e680"
     it "assembles e7db as SWAPN 108" $
-      toHex [SWAPN 108] `shouldBe` ("e7db" :: String)
+      hexOf [SWAPN 108] `shouldBe` "e7db"
     it "assembles e6805b as DUPN 17, JUMPDEST" $
-      toHex [DUPN 17, jumpdest] `shouldBe` ("e6805b" :: String)
+      hexOf [DUPN 17, jumpdest] `shouldBe` "e6805b"
     it "assembles e89d as EXCHANGE 2 3" $
-      toHex [EXCHANGE 2 3] `shouldBe` ("e89d" :: String)
+      hexOf [EXCHANGE 2 3] `shouldBe` "e89d"
     it "assembles e82f as EXCHANGE 1 19" $
-      toHex [EXCHANGE 1 19] `shouldBe` ("e82f" :: String)
+      hexOf [EXCHANGE 1 19] `shouldBe` "e82f"
     it "assembles e850 as EXCHANGE 14 16" $
-      toHex [EXCHANGE 14 16] `shouldBe` ("e850" :: String)
+      hexOf [EXCHANGE 14 16] `shouldBe` "e850"
     it "assembles e851 as EXCHANGE 14 15" $
-      toHex [EXCHANGE 14 15] `shouldBe` ("e851" :: String)
+      hexOf [EXCHANGE 14 15] `shouldBe` "e851"
 
     it "DUPN, SWAPN and EXCHANGE have opcodeSize 2" $ do
-      opcodeSize (DUPN 17) `shouldBe` (2 :: Int)
-      opcodeSize (SWAPN 108) `shouldBe` (2 :: Int)
-      opcodeSize (EXCHANGE 2 3) `shouldBe` (2 :: Int)
+      sizeOf (DUPN 17) `shouldBe` 2
+      sizeOf (SWAPN 108) `shouldBe` 2
+      sizeOf (EXCHANGE 2 3) `shouldBe` 2
 
     -- Immediates in the disallowed ranges are invalid instructions, so
     -- disassemblers decode them as INVALID and do not consume the next
@@ -346,6 +371,7 @@ spec_toHex_parity_with_rust =
       toHex parityProgram
         `shouldBe` ("5f60ff61010062010203809fa01e56575b5e6000004be680e7dbe89d" :: String)
  where
+  parityProgram :: [Opcode 'Amsterdam]
   parityProgram =
     [ PUSH0
     , PUSH 255
@@ -366,3 +392,46 @@ spec_toHex_parity_with_rust =
     , SWAPN 108
     , EXCHANGE 2 3
     ]
+
+-- | Fork classification and availability of opcodes.
+spec_EVM_Opcode_Fork :: Spec
+spec_EVM_Opcode_Fork =
+  describe "fork availability" $ do
+    it "classifies opcodes by the fork that introduced them" $ do
+      forkOf STOP `shouldBe` Frontier
+      forkOf SELFDESTRUCT `shouldBe` Frontier
+      forkOf DELEGATECALL `shouldBe` Homestead
+      forkOf RETURNDATASIZE `shouldBe` Byzantium
+      forkOf REVERT `shouldBe` Byzantium
+      forkOf STATICCALL `shouldBe` Byzantium
+      forkOf SHL `shouldBe` Constantinople
+      forkOf EXTCODEHASH `shouldBe` Constantinople
+      forkOf CHAINID `shouldBe` Istanbul
+      forkOf SELFBALANCE `shouldBe` Istanbul
+      forkOf BASEFEE `shouldBe` London
+      forkOf PUSH0 `shouldBe` Shanghai
+      forkOf TLOAD `shouldBe` Cancun
+      forkOf BLOBBASEFEE `shouldBe` Cancun
+      forkOf CLZ `shouldBe` Osaka
+      forkOf SLOTNUM `shouldBe` Amsterdam
+      forkOf (DUPN 17) `shouldBe` Amsterdam
+      forkOf (SWAPN 108) `shouldBe` Amsterdam
+      forkOf (EXCHANGE 2 3) `shouldBe` Amsterdam
+
+    it "is monotone in the fork" $ do
+      availableAt Frontier STOP `shouldBe` True
+      availableAt Frontier CLZ `shouldBe` False
+      availableAt Osaka CLZ `shouldBe` True
+      availableAt Cancun (DUPN 17) `shouldBe` False
+      availableAt Amsterdam (DUPN 17) `shouldBe` True
+
+    it "validates a program against a fork" $ do
+      validateFor Cancun [PUSH0, MCOPY] `shouldBe` Right ()
+      validateFor Cancun [PUSH0, CLZ] `shouldBe` Left [(1, Osaka)]
+      validateFor Shanghai [CLZ, SLOTNUM] `shouldBe` Left [(0, Osaka), (1, Amsterdam)]
+      validateFor Amsterdam [CLZ, DUPN 17, SLOTNUM] `shouldBe` Right ()
+
+    it "keeps renamed opcodes as timeless aliases" $ do
+      (SHA3 :: Opcode 'Amsterdam) `shouldBe` KECCAK256
+      (DIFFICULTY :: Opcode 'Amsterdam) `shouldBe` PREVRANDAO
+      (SUICIDE :: Opcode 'Amsterdam) `shouldBe` SELFDESTRUCT

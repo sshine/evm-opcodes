@@ -1,3 +1,5 @@
+{-# LANGUAGE DataKinds #-}
+
 module OpcodeGenerators where
 
 import Prelude hiding (EQ, GT, LT)
@@ -30,7 +32,7 @@ import EVM.Opcode.Traversal
 --     twice.
 
 -- | Generate any 'Opcode'.
-genOpcode :: Gen Opcode
+genOpcode :: Gen (Opcode 'Amsterdam)
 genOpcode =
   Opcode.concrete
     <$> Gen.frequency
@@ -45,23 +47,23 @@ genOpcode =
 -- That means, no 'JUMP', 'JUMPI', 'JUMPDEST' or 'PUSH'.
 --
 -- Only jumps of type 'Opcode' have a clearly defined size.
-genOpcode'1 :: Gen (Opcode' a)
+genOpcode'1 :: Gen (Opcode' 'Amsterdam a)
 genOpcode'1 = Gen.element opcode1
 
 -- | Generate a list of 'LabelledOpcode' where all 'JUMP' and 'JUMPI' have a 'JUMPDEST'.
-genLabelledOpcodes :: Gen [LabelledOpcode]
+genLabelledOpcodes :: Gen [LabelledOpcode 'Amsterdam]
 genLabelledOpcodes = do
   opcodes <- Gen.list (Range.linear 0 40) genLabelledOpcode
   let jumpdests = JUMPDEST <$> (nubOrd . foldMap extractLabel) opcodes
   Gen.shuffle (opcodes <> jumpdests)
  where
-  extractLabel :: LabelledOpcode -> [Label]
+  extractLabel :: LabelledOpcode 'Amsterdam -> [Label]
   extractLabel (JUMP label) = [label]
   extractLabel (JUMPI label) = [label]
   extractLabel _ = []
 
 -- | Generate a 'LabelledOpcode' that isn't 'JUMPDEST'.
-genLabelledOpcode :: Gen LabelledOpcode
+genLabelledOpcode :: Gen (LabelledOpcode 'Amsterdam)
 genLabelledOpcode =
   Gen.frequency
     [ (3, genOpcode'1)
@@ -73,7 +75,7 @@ genLabelledOpcode =
 -- | Generate any jump-free 'Opcode''.
 --
 -- That means, no 'JUMP', 'JUMPI', 'JUMPDEST'.
-genOpcodeN :: Gen (Opcode' a)
+genOpcodeN :: Gen (Opcode' 'Amsterdam a)
 genOpcodeN =
   Gen.frequency
     [ (length opcode1, genOpcode'1)
@@ -84,7 +86,7 @@ genOpcodeN =
 -- | A list of opcodes of byte size 1.
 --
 -- That means, no 'JUMP', 'JUMPI', 'JUMPDEST' or 'PUSH'.
-opcode1 :: [Opcode' a]
+opcode1 :: [Opcode' 'Amsterdam a]
 opcode1 =
   [ STOP
   , ADD
@@ -170,7 +172,7 @@ opcode1 =
     <> map SWAP [minBound .. maxBound]
     <> map LOG [minBound .. maxBound]
 
-genPushOpcode :: Gen (Opcode' a)
+genPushOpcode :: Gen (Opcode' 'Amsterdam a)
 genPushOpcode = PUSH <$> genWord256
 
 -- | Generate a 'DUPN', 'SWAPN' or 'EXCHANGE' opcode (0xe6 - 0xe8).
@@ -179,7 +181,7 @@ genPushOpcode = PUSH <$> genWord256
 -- 17--235, and 'EXCHANGE n m' swaps the (n+1)'th and (m+1)'th stack items,
 -- where 1 <= n < m and n + m <= 30
 -- (see <https://eips.ethereum.org/EIPS/eip-8024>).
-genDupnSwapnExchangeOpcode :: Gen (Opcode' a)
+genDupnSwapnExchangeOpcode :: Gen (Opcode' 'Amsterdam a)
 genDupnSwapnExchangeOpcode =
   Gen.choice
     [ DUPN <$> genNth
@@ -196,7 +198,7 @@ genDupnSwapnExchangeOpcode =
     m <- Gen.integral (Range.constant (n + 1) (30 - n))
     pure (n, m)
 
-genJumpyOpcode :: Gen Opcode
+genJumpyOpcode :: Gen (Opcode 'Amsterdam)
 genJumpyOpcode =
   Gen.element
     [ jump
@@ -204,7 +206,7 @@ genJumpyOpcode =
     , jumpdest
     ]
 
-genLabelledJumpOpcode :: Gen LabelledOpcode
+genLabelledJumpOpcode :: Gen (LabelledOpcode 'Amsterdam)
 genLabelledJumpOpcode =
   Gen.choice
     [ JUMP <$> genLabel

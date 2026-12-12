@@ -7,8 +7,7 @@
 [![CI](https://github.com/sshine/evm-opcodes/actions/workflows/ci.yml/badge.svg)](https://github.com/sshine/evm-opcodes/actions/workflows/ci.yml)
 
 This repository provides opcode types for the Ethereum Virtual Machine (EVM),
-published to [Hackage](https://hackage.haskell.org/package/evm-opcodes) from
-`haskell/evm-opcodes/`.
+published to [Hackage](https://hackage.haskell.org/package/evm-opcodes).
 
 The library has one parameterised type, `Opcode' f j`, where `f` is the
 targeted hard fork (e.g. `Osaka`) and `j` is the annotation for the

@@ -19,9 +19,9 @@
         programs.fourmolu.enable = true;
 
         settings.formatter.fourmolu.excludes = [
-          "haskell/evm-opcodes/src/EVM/Opcode.hs"
-          "haskell/evm-opcodes/src/EVM/Opcode/Internal.hs"
-          "haskell/evm-opcodes/src/EVM/Opcode/Traversal.hs"
+          "src/EVM/Opcode.hs"
+          "src/EVM/Opcode/Internal.hs"
+          "src/EVM/Opcode/Traversal.hs"
         ];
       };
     };

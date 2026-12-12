@@ -18,7 +18,7 @@ sync:
 
 # Lint.
 lint:
-    hlint haskell/evm-opcodes/src/
+    hlint src/
 
 # Build.
 build:

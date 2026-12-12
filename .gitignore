@@ -23,9 +23,6 @@ cabal.project.local~
 .idea/
 .direnv/
 
-# Rust
-/target/
-
 # Nix
 result
 result-*

@@ -36,10 +36,7 @@
             glob = "*.hs";
             check = "${lib.getExe pkgs.hlint} {{files}}";
           };
-          clippy = {
-            check = "cargo clippy --all-targets --all-features -- -D warnings";
-          };
-          # hpack regeneration + Haskell/Rust version equality (see scripts/).
+          # hpack regeneration and version consistency (see scripts/).
           version-sync = {
             check = "bash scripts/check-sync.sh";
           };

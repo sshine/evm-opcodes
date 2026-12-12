@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Assert that the generated cabal file is in sync with package.yaml and that the
-# Haskell and Rust packages share one version. On a `v*` tag, also assert the
-# tag matches that shared version. Run as a pre-push hook and in CI.
+# Assert that the generated cabal file is in sync with package.yaml. On a `v*`
+# tag, also assert the tag matches the package version. Run as a pre-push hook
+# and in CI.
 set -euo pipefail
 
 repo_root=$(git rev-parse --show-toplevel)
@@ -18,18 +18,8 @@ if ! git diff --exit-code "$hs_dir/evm-opcodes.cabal"; then
 fi
 echo "$hs_dir/evm-opcodes.cabal is in sync with package.yaml"
 
-# 2. The Haskell and Rust versions must be equal (lockstep releases).
+# 2. On a version tag, the tag must match the package version.
 hs_version=$(grep '^version:' "$hs_dir/package.yaml" | awk '{print $2}')
-rust_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
-
-if [[ "$hs_version" != "$rust_version" ]]; then
-  echo "Error: Haskell version ($hs_version) does not match Rust version ($rust_version)"
-  echo "Both packages are released in lockstep and must share one version."
-  exit 1
-fi
-echo "Haskell and Rust versions match ($hs_version)"
-
-# 3. On a version tag, the tag must match the shared version.
 if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
   tag_version="${GITHUB_REF#refs/tags/v}"
   if [[ "$tag_version" != "$hs_version" ]]; then

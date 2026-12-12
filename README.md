@@ -6,14 +6,9 @@
 [![Stackage LTS](http://stackage.org/package/evm-opcodes/badge/lts)](http://stackage.org/lts/package/evm-opcodes)
 [![CI](https://github.com/sshine/evm-opcodes/actions/workflows/ci.yml/badge.svg)](https://github.com/sshine/evm-opcodes/actions/workflows/ci.yml)
 
-This repository provides opcode types for the Ethereum Virtual Machine (EVM) as
-two sibling packages that mirror each other and are released in lockstep:
-
-- **Haskell** — `haskell/evm-opcodes/`, published to [Hackage](https://hackage.haskell.org/package/evm-opcodes).
-- **Rust** — `rust/evm-opcodes/`, not yet published to crates.io (crate name to be decided).
-
-The remainder of this document describes the Haskell library; the Rust crate is
-a faithful port with the same API.
+This repository provides opcode types for the Ethereum Virtual Machine (EVM),
+published to [Hackage](https://hackage.haskell.org/package/evm-opcodes) from
+`haskell/evm-opcodes/`.
 
 The library has one parameterised type, `Opcode' f j`, where `f` is the
 targeted hard fork (e.g. `Osaka`) and `j` is the annotation for the

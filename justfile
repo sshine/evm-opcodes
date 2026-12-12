@@ -4,7 +4,7 @@ config := "--enable-tests --enable-benchmarks"
 default:
     @just --list
 
-# Format the whole tree (rustfmt, nixfmt, mdformat, fourmolu).
+# Format the whole tree (nixfmt, mdformat, fourmolu).
 fmt:
     treefmt
 
@@ -12,33 +12,29 @@ fmt:
 fmt-check:
     treefmt --fail-on-change --no-cache
 
-# hpack sync + Haskell/Rust version equality (and tag match under GITHUB_REF).
+# hpack sync + version consistency (and tag match under GITHUB_REF).
 sync:
     bash scripts/check-sync.sh
 
-# Lint both languages.
+# Lint.
 lint:
     hlint haskell/evm-opcodes/src/
-    cargo clippy --all-targets --all-features -- -D warnings
 
-# Build both languages.
+# Build.
 build:
     cabal build all {{ config }}
-    cargo build --workspace
 
-# Test both languages.
+# Test.
 test:
     cabal test all {{ config }} --test-show-details=always
-    cargo test --workspace
 
-# Run the Haskell benchmarks.
+# Run the benchmarks.
 bench:
     cabal bench all {{ config }}
 
-# Build documentation for both languages.
+# Build documentation.
 doc:
     cabal haddock all {{ config }}
-    cargo doc --workspace --no-deps
 
 # Everything CI runs.
 ci: sync fmt-check lint test build doc
